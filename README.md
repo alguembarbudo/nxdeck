@@ -4,7 +4,7 @@ Homebrew de DJ nativo para Nintendo Switch (Atmosphère/homebrew), inspirado nas
 
 Construído em C++17 com **SDL2 + libnx + FFmpeg** (toolchain devkitPro/devkitA64).
 
-> **Status:** esqueleto inicial em desenvolvimento. O motor de áudio (decodificação, decks, mixer, crossfader, EQ, pitch, BPM) já está implementado em `source/`; a interface SDL2 e o `main.cpp` ainda estão sendo escritos, portanto o projeto ainda não gera o `.nro`.
+> **Status:** MVP inicial — já compila e gera `nxdeck.nro`. Inclui motor de áudio (decodificação FFmpeg, 2 decks, crossfader, volume, EQ de 3 bandas, pitch, BPM/sync, cue e loop de 4 tempos) e interface SDL2 com layout para TV (mesa completa) e modo portátil (touch, decks simplificados, biblioteca e EQ em overlays). Ainda **não foi testado em hardware físico**.
 
 ## Por que não portar o Mixxx inteiro?
 
@@ -23,6 +23,8 @@ O Mixxx é C++20 + Qt 6 (Widgets, QML/Quick, Multimedia, SQL, etc.) e não exist
 | `source/track.*` | Decodificação FFmpeg → PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS (total + graves) e estimativa de BPM por autocorrelação de onsets |
 | `source/deck.*` | Transporte (play/pause/cue/seek/loop de 4 tempos), pitch por reamostragem (estilo vitrola), EQ de 3 bandas com suavização, volume e VU meter |
 | `source/audio_engine.*` | Mixer de 2 decks + crossfader + volume master, renderizado no callback de áudio do SDL2 |
+| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ e carregamento |
+| `source/main.cpp` | Ponto de entrada |
 | `source/font8x8.h` | Fonte bitmap 8x8 (ASCII), domínio público |
 
 Ideias de design:
@@ -47,7 +49,15 @@ make -j4
 
 O resultado será `nxdeck.nro`. Copie para o SD em `sdmc:/switch/nxdeck/` (ou envie com `nxlink -s nxdeck.nro`).
 
-> Observação: no Windows, use o bash do MSYS2 em `C:\devkitPro\msys2\usr\bin\bash.exe -lc "..."` com as variáveis acima.
+> **Importante (caminho com espaços):** o Makefile padrão do devkitPro não lida bem com espaços no caminho do projeto. Se o projeto estiver em uma pasta como `Projeto Padrão`, mapeie uma letra de drive antes de compilar (no Windows):
+>
+> ```powershell
+> subst D: "C:\Users\dias\Documents\Projeto Padrão"
+> ```
+>
+> e no bash do MSYS2 use `cd /d/nxdeck && make -j4`. Para remover o mapeamento depois: `subst D: /D`.
+
+Para limpar: `make clean`.
 
 ## Músicas
 
@@ -60,6 +70,34 @@ sdmc:/switch/nxdeck/music/
 Subpastas são varridas recursivamente. A lista inicial de extensões é `.mp3`, `.flac`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.aiff`, `.aif` (os formatos realmente suportados dependem dos decoders habilitados no build do FFmpeg do devkitPro).
 
 O log fica em `sdmc:/switch/nxdeck/nxdeck.log`.
+
+### Arquivos para teste
+
+- `nxdeck.nro` (gerado na raiz do projeto) → copie para `sdmc:/switch/nxdeck/nxdeck.nro` e abra pelo hbmenu (preferencialmente via title override, segurando R no álbum, para ter mais memória e acesso completo ao áudio). Também é possível enviar por rede com `nxlink -s nxdeck.nro`.
+- Músicas de teste (MP3/WAV/FLAC/OGG...) → `sdmc:/switch/nxdeck/music/`.
+- `sdmc:/switch/nxdeck/nxdeck.log` → log de inicialização, carregamento de faixas e erros.
+
+### Controles
+
+Toque/mouse: todos os botões e sliders da tela. No modo portátil, `LIBRARY` e `EQ` abrem os overlays.
+
+Controle (Joy-Con/Pro Controller):
+
+| Botão | Ação |
+|---|---|
+| A / X | Carregar faixa selecionada no Deck A / Deck B |
+| L / R | Play/Pause Deck A / Deck B |
+| ZL / ZR | CUE (voltar ao cue point) Deck A / Deck B |
+| D-Pad Cima/Baixo | Navegar na biblioteca |
+| D-Pad Esq./Dir. | Seek -4 s / +4 s no deck ativo |
+| Y | SYNC do deck ativo com o BPM do outro deck |
+| B | Liga/desliga loop de 4 tempos (fecha overlay quando aberto) |
+| - | Alternar deck ativo (A/B) |
+| Analógico esquerdo (X) | Crossfader |
+| Analógico direito (X / Y) | Pitch / volume do deck ativo |
+| Stick esquerdo (clique) | Abrir/fechar EQ (modo portátil) |
+| Stick direito (clique) | Abrir/fechar biblioteca (modo portátil) |
+| + | Sair |
 
 ## Roteiro
 

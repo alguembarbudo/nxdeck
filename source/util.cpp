@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <initializer_list>
 #include <mutex>
 #include <sys/stat.h>
 #include <sys/types.h>

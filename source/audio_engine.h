@@ -7,6 +7,7 @@
 
 #include "deck.h"
 #include "mixer_dsp.h"
+#include "util.h"
 
 namespace nx {
 
