@@ -140,11 +140,6 @@ bool App::init() {
   if (SDL_GetRendererInfo(renderer_, &rinfo) == 0 && rinfo.name) rendererName_ = rinfo.name;
   logMsg("renderer: %s (vsync=%d)", rendererName_.c_str(), vsync_ ? 1 : 0);
 
-  if (!createFontTexture()) {
-    logMsg("failed to create font texture: %s", SDL_GetError());
-    return false;
-  }
-
   audio_.init();
 
 #ifdef __SWITCH__
@@ -163,10 +158,6 @@ bool App::init() {
 
 void App::shutdown() {
   audio_.shutdown();
-  if (fontTex_) {
-    SDL_DestroyTexture(fontTex_);
-    fontTex_ = nullptr;
-  }
   if (renderer_) {
     SDL_DestroyRenderer(renderer_);
     renderer_ = nullptr;
@@ -186,9 +177,9 @@ void App::run() {
 
     pollPlatform();
     if (quit_) break;
-#ifdef __SWITCH__
-    if (!appletMainLoop()) break;
-#endif
+    // NOTE: no appletMainLoop() here. SDL2's Switch video driver already calls it
+    // inside SWITCH_PumpEvents (during SDL_PollEvent) and pushes SDL_QUIT when the
+    // applet requests exit; calling it again would consume applet messages twice.
     if (++frameCounter_ % 15 == 0) updateMode();
 
     processController();
@@ -474,37 +465,11 @@ void App::strokeRect(const SDL_Rect& r, SDL_Color c) {
   SDL_RenderDrawRect(renderer_, &r);
 }
 
-SDL_Texture* App::createFontTexture() {
-  SDL_Texture* tex = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 128 * 8, 8);
-  if (!tex) return nullptr;
-  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-
-  SDL_PixelFormat* fmt = SDL_AllocFormat(SDL_PIXELFORMAT_RGBA32);
-  if (!fmt) {
-    SDL_DestroyTexture(tex);
-    return nullptr;
-  }
-  std::vector<Uint32> pixels(static_cast<size_t>(128 * 8) * 8, 0);
-  for (int ch = 0; ch < 128; ++ch) {
-    for (int row = 0; row < 8; ++row) {
-      const unsigned bits = kFont8x8[ch][row];
-      for (int col = 0; col < 8; ++col) {
-        const bool on = ((bits >> col) & 1u) != 0;
-        pixels[static_cast<size_t>(row) * (128 * 8) + ch * 8 + col] =
-            SDL_MapRGBA(fmt, 255, 255, 255, on ? 255 : 0);
-      }
-    }
-  }
-  SDL_FreeFormat(fmt);
-  if (SDL_UpdateTexture(tex, nullptr, pixels.data(), 128 * 8 * static_cast<int>(sizeof(Uint32))) != 0) {
-    SDL_DestroyTexture(tex);
-    return nullptr;
-  }
-  return tex;
-}
-
 int App::drawText(const std::string& text, int x, int y, int scale, SDL_Color color, int align, int maxWidthPx) {
-  if (!fontTex_ || scale <= 0) return 0;
+  // Text is rasterized directly as filled rectangles from the 8x8 bitmap font.
+  // This uses the same renderer path as panels/borders/sliders (proven to work on
+  // the Switch GLES2 backend) and avoids texture sampling entirely.
+  if (scale <= 0) return 0;
   std::string s = text;
   if (maxWidthPx > 0) {
     const int maxChars = maxWidthPx / (8 * scale);
@@ -515,14 +480,28 @@ int App::drawText(const std::string& text, int x, int y, int scale, SDL_Color co
   if (align == 1) dx = x - width / 2;
   else if (align == 2) dx = x - width;
 
-  SDL_SetTextureColorMod(fontTex_, color.r, color.g, color.b);
-  SDL_SetTextureAlphaMod(fontTex_, color.a);
+  textRects_.clear();
   for (size_t i = 0; i < s.size(); ++i) {
     unsigned char c = static_cast<unsigned char>(s[i]);
     if (c < 32 || c >= 127) c = '?';
-    const SDL_Rect src{static_cast<int>(c) * 8, 0, 8, 8};
-    const SDL_Rect dst{dx + static_cast<int>(i) * 8 * scale, y, 8 * scale, 8 * scale};
-    SDL_RenderCopy(renderer_, fontTex_, &src, &dst);
+    const int gx = dx + static_cast<int>(i) * 8 * scale;
+    for (int row = 0; row < 8; ++row) {
+      const unsigned bits = kFont8x8[c][row];
+      int col = 0;
+      while (col < 8) {
+        if (((bits >> col) & 1u) != 0) {
+          const int start = col;
+          while (col < 8 && ((bits >> col) & 1u) != 0) ++col;
+          textRects_.push_back({gx + start * scale, y + row * scale, (col - start) * scale, scale});
+        } else {
+          ++col;
+        }
+      }
+    }
+  }
+  if (!textRects_.empty()) {
+    SDL_SetRenderDrawColor(renderer_, color.r, color.g, color.b, color.a);
+    SDL_RenderFillRects(renderer_, textRects_.data(), static_cast<int>(textRects_.size()));
   }
   return width;
 }

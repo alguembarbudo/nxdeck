@@ -57,7 +57,6 @@ class App {
   void setStatus(const std::string& msg);
 
   // --- Drawing helpers ---
-  SDL_Texture* createFontTexture();
   int drawText(const std::string& text, int x, int y, int scale, SDL_Color color, int align = 0,
                int maxWidthPx = 0);
   void fillRect(const SDL_Rect& r, SDL_Color c);
@@ -83,7 +82,6 @@ class App {
 
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
-  SDL_Texture* fontTex_ = nullptr;
   bool vsync_ = false;
   std::string rendererName_;
 
@@ -110,6 +108,7 @@ class App {
 
   std::vector<PendingLoad> pendingLoads_;
   std::string loadingBanner_;
+  std::vector<SDL_Rect> textRects_;
 
   std::string statusMsg_;
   Uint64 statusUntil_ = 0;
