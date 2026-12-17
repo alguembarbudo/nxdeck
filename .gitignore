@@ -1,0 +1,20 @@
+# Build outputs
+build/
+*.elf
+*.nro
+*.nsp
+*.nso
+*.npdm
+*.nacp
+*.map
+*.o
+*.d
+
+# Local test data / logs
+nxdeck_home/
+*.log
+
+# Editor / OS junk
+.vscode/
+.idea/
+Thumbs.db
