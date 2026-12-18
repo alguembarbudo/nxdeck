@@ -429,8 +429,10 @@ int SDLCALL App::loadThreadEntry(void* userdata) {
   auto* app = static_cast<App*>(userdata);
   if (!app) return -1;
 
-  // Keep expensive decoding/analysis below the audio callback's priority.
-  SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+  // Request a lower priority so preprocessing is less likely to contend with audio.
+  if (SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW) != 0) {
+    logMsg("loader: could not lower thread priority: %s", SDL_GetError());
+  }
   const std::string path = app->activeLoad_.path;
   logMsg("loading %s", path.c_str());
   LoadResult result = loadTrackPcm(path, &app->cancelLoad_);
@@ -1319,15 +1321,6 @@ void App::drawEqOverlay() {
   }
   drawButton(resetR, "RESET", kPanelHi, kYellow, 2);
   drawButton(closeR, "CLOSE", kPanelHi, kText, 2);
-}
-
-void App::drawLoadingOverlay() {
-  fillRect({0, 0, kScreenW, kScreenH}, SDL_Color{0, 0, 0, 150});
-  const SDL_Rect p{340, 300, 600, 120};
-  fillRect(p, kPanel);
-  strokeRect(p, kAccentA);
-  drawText("LOADING TRACK", p.x + p.w / 2, p.y + 24, 2, kAccentA, 1);
-  drawText(loadingBanner_, p.x + p.w / 2, p.y + 62, 3, kText, 1, p.w - 40);
 }
 
 }  // namespace nx
