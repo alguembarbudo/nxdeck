@@ -311,6 +311,10 @@ LoadResult loadTrackPcm(const std::string& path, const std::atomic<bool>* cancel
     std::vector<int16_t> lowSamples(static_cast<size_t>(bpmFrames) * 2, 0);
 
     for (int f = 0; f < frames; ++f) {
+      if ((f & 0x3FFF) == 0 && cancel && cancel->load()) {
+        result.error = "cancelled";
+        return result;
+      }
       const float l = track->samples[2 * f] * (1.0f / 32768.0f);
       const float r = track->samples[2 * f + 1] * (1.0f / 32768.0f);
       lpL += a * (l - lpL);
@@ -335,6 +339,10 @@ LoadResult loadTrackPcm(const std::string& path, const std::atomic<bool>* cancel
       track->peaks[bucket] = 0.0f;
       track->lowPeaks[bucket] = 0.0f;
       ++bucket;
+    }
+    if (cancel && cancel->load()) {
+      result.error = "cancelled";
+      return result;
     }
     track->bpm = estimateBpm(track->samples, lowSamples);
   }
