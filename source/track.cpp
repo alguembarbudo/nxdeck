@@ -1,6 +1,7 @@
 #include "track.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +14,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
+#include <libavutil/mem.h>
 #include <libswresample/swresample.h>
 }
 
@@ -114,6 +116,77 @@ double estimateBpm(const std::vector<int16_t>& samples, const std::vector<int16_
   return bpm;
 }
 
+// The FFmpeg build shipped with devkitPro for Switch has no protocols (no
+// "file:"), so avformat_open_input(path) fails with "Protocol not found".
+// Read the file ourselves with stdio and hand FFmpeg a custom AVIOContext.
+constexpr int kAvioBufferSize = 32 * 1024;
+
+struct CustomFile {
+  FILE* f = nullptr;
+  const std::atomic<bool>* cancel = nullptr;
+};
+
+int customFileRead(void* opaque, uint8_t* buf, int bufSize) {
+  auto* cf = static_cast<CustomFile*>(opaque);
+  if (!cf || !cf->f) return AVERROR(EIO);
+  if (cf->cancel && cf->cancel->load()) return AVERROR_EXIT;
+  const size_t n = std::fread(buf, 1, static_cast<size_t>(bufSize), cf->f);
+  if (n > 0) return static_cast<int>(n);
+  if (std::ferror(cf->f)) return AVERROR(errno ? errno : EIO);
+  return AVERROR_EOF;
+}
+
+int64_t customFileSeek(void* opaque, int64_t offset, int whence) {
+  auto* cf = static_cast<CustomFile*>(opaque);
+  if (!cf || !cf->f) return AVERROR(EIO);
+  if (whence == AVSEEK_SIZE) {
+    const long cur = std::ftell(cf->f);
+    if (cur < 0) return AVERROR(errno ? errno : EIO);
+    if (std::fseek(cf->f, 0, SEEK_END) != 0) return AVERROR(errno ? errno : EIO);
+    const long end = std::ftell(cf->f);
+    if (std::fseek(cf->f, cur, SEEK_SET) != 0) return AVERROR(errno ? errno : EIO);
+    return end < 0 ? AVERROR(errno ? errno : EIO) : static_cast<int64_t>(end);
+  }
+  whence &= ~AVSEEK_FORCE;
+  if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) return AVERROR(EINVAL);
+  if (std::fseek(cf->f, static_cast<long>(offset), whence) != 0) return AVERROR(errno ? errno : EIO);
+  const long pos = std::ftell(cf->f);
+  return pos < 0 ? AVERROR(errno ? errno : EIO) : static_cast<int64_t>(pos);
+}
+
+struct FileAvio {
+  CustomFile file;
+  AVIOContext* avio = nullptr;
+
+  bool open(const std::string& path, const std::atomic<bool>* cancel) {
+    file.f = std::fopen(path.c_str(), "rb");
+    if (!file.f) return false;
+    file.cancel = cancel;
+    auto* buffer = static_cast<uint8_t*>(av_malloc(kAvioBufferSize));
+    if (!buffer) {
+      std::fclose(file.f);
+      file.f = nullptr;
+      return false;
+    }
+    avio = avio_alloc_context(buffer, kAvioBufferSize, 0, &file, &customFileRead, nullptr, &customFileSeek);
+    if (!avio) {
+      av_free(buffer);
+      std::fclose(file.f);
+      file.f = nullptr;
+      return false;
+    }
+    return true;
+  }
+
+  ~FileAvio() {
+    if (avio) {
+      av_freep(&avio->buffer);
+      avio_context_free(&avio);
+    }
+    if (file.f) std::fclose(file.f);
+  }
+};
+
 }  // namespace
 
 LoadResult loadTrackPcm(const std::string& path, const std::atomic<bool>* cancel) {
@@ -123,7 +196,18 @@ LoadResult loadTrackPcm(const std::string& path, const std::atomic<bool>* cancel
   track->title = sanitizeForDisplay(fileStem(path));
   if (track->title.empty()) track->title = "UNTITLED";
 
-  AVFormatContext* fmt = nullptr;
+  FileAvio io;
+  if (!io.open(path, cancel)) {
+    result.error = "open failed: cannot open file";
+    return result;
+  }
+  AVFormatContext* fmt = avformat_alloc_context();
+  if (!fmt) {
+    result.error = "open failed: format alloc failed";
+    return result;
+  }
+  fmt->pb = io.avio;
+  fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
   int err = avformat_open_input(&fmt, path.c_str(), nullptr, nullptr);
   if (err < 0) {
     result.error = "open failed: " + avError(err);
