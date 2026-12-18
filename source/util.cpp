@@ -27,29 +27,64 @@ std::string lowerAscii(const std::string& s) {
 }
 
 bool hasExtension(const std::string& path, std::initializer_list<const char*> exts) {
+  // fileExtension() returns the extension without the leading dot (e.g. "mp3"),
+  // so normalize the list entries here: accept both "mp3" and ".mp3".
   std::string ext = lowerAscii(fileExtension(path));
+  if (ext.empty()) return false;
   for (const char* e : exts) {
+    while (*e == '.') ++e;
     if (ext == e) return true;
   }
   return false;
 }
 
-void scanRecursive(const std::string& dir, std::vector<std::string>& out, int depth) {
+std::string joinPath(const std::string& dir, const char* name) {
+  std::string full = dir;
+  if (!full.empty() && full.back() != '/' && full.back() != '\\') full += '/';
+  full += name;
+  return full;
+}
+
+struct ScanStats {
+  int dirs = 0;
+  int entries = 0;
+  int statFailures = 0;
+};
+
+void scanRecursive(const std::string& dir, std::vector<std::string>& out, int depth, ScanStats& stats) {
   if (depth > 8 || out.size() >= 4000) return;
+  errno = 0;
   DIR* d = opendir(dir.c_str());
-  if (!d) return;
+  if (!d) {
+    logMsg("scan: opendir FAILED dir='%s' errno=%d", dir.c_str(), errno);
+    return;
+  }
+  ++stats.dirs;
+  int logged = 0;
   while (dirent* ent = readdir(d)) {
     if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
     if (ent->d_name[0] == '.') continue;
-    std::string full = dir;
-    if (!full.empty() && full.back() != '/' && full.back() != '\\') full += '/';
-    full += ent->d_name;
+    const std::string full = joinPath(dir, ent->d_name);
     struct stat st;
-    if (stat(full.c_str(), &st) != 0) continue;
+    errno = 0;
+    if (stat(full.c_str(), &st) != 0) {
+      ++stats.statFailures;
+      if (logged < 16) {
+        logMsg("scan: stat FAILED '%s' errno=%d", full.c_str(), errno);
+        ++logged;
+      }
+      continue;
+    }
+    ++stats.entries;
     if (S_ISDIR(st.st_mode)) {
-      scanRecursive(full, out, depth + 1);
+      scanRecursive(full, out, depth + 1, stats);
     } else if (isSupportedAudioFile(full)) {
+      logMsg("scan: found '%s'", full.c_str());
       out.push_back(full);
+    } else if (logged < 16) {
+      logMsg("scan: ignored '%s' (ext='%s' mode=%o)", full.c_str(), fileExtension(full).c_str(),
+             static_cast<unsigned>(st.st_mode));
+      ++logged;
     }
   }
   closedir(d);
@@ -74,6 +109,33 @@ void ensureBaseDirs() {
   const std::string base = baseDir();
   ::mkdir(base.c_str(), 0777);
   ::mkdir(musicDir().c_str(), 0777);
+}
+
+void logDirDiagnostics() {
+  auto report = [](const char* label, const std::string& p) {
+    struct stat st;
+    errno = 0;
+    const int r = stat(p.c_str(), &st);
+    if (r == 0) {
+      logMsg("dirs: %s '%s' stat ok (%s) mode=%o", label, p.c_str(),
+             S_ISDIR(st.st_mode) ? "dir" : "not-dir", static_cast<unsigned>(st.st_mode));
+    } else {
+      logMsg("dirs: %s '%s' stat FAILED errno=%d", label, p.c_str(), errno);
+    }
+    errno = 0;
+    DIR* d = opendir(p.c_str());
+    if (d) {
+      closedir(d);
+      logMsg("dirs: %s '%s' opendir OK", label, p.c_str());
+    } else {
+      logMsg("dirs: %s '%s' opendir FAILED errno=%d", label, p.c_str(), errno);
+    }
+  };
+  report("base", baseDir());
+  report("music", musicDir());
+#ifdef __SWITCH__
+  report("switch-root", "sdmc:/switch");
+#endif
 }
 
 void logInit() {
@@ -117,8 +179,49 @@ bool isSupportedAudioFile(const std::string& path) {
 }
 
 std::vector<std::string> scanAudioFiles(const std::string& dir) {
+  std::vector<std::string> candidates;
+  auto addCandidate = [&candidates](const std::string& p) {
+    if (p.empty()) return;
+    std::string norm = p;
+    while (norm.size() > 1 && (norm.back() == '/' || norm.back() == '\\')) norm.pop_back();
+    for (const auto& c : candidates) {
+      if (lowerAscii(c) == lowerAscii(norm)) return;
+    }
+    candidates.push_back(norm);
+  };
+  addCandidate(dir);
+#ifdef __SWITCH__
+  // Forgiving fallbacks while diagnosing SD layouts: the primary music folder
+  // is still sdmc:/switch/nxdeck/music, but also pick up tracks placed in
+  // other common spots so the app is usable even if the user put them elsewhere.
+  addCandidate("sdmc:/switch/nxdeck/music");
+  addCandidate("sdmc:/switch/nxdeck");
+  addCandidate("sdmc:/switch/music");
+  addCandidate("sdmc:/nxdeck/music");
+  addCandidate("sdmc:/nxdeck");
+  addCandidate("sdmc:/music");
+#endif
+
   std::vector<std::string> files;
-  scanRecursive(dir, files, 0);
+  for (const auto& c : candidates) {
+    const size_t before = files.size();
+    ScanStats stats;
+    scanRecursive(c, files, 0, stats);
+    logMsg("scan: candidate '%s': %d dirs, %d entries, %d stat failures, %d audio files",
+           c.c_str(), stats.dirs, stats.entries, stats.statFailures,
+           static_cast<int>(files.size() - before));
+  }
+
+  // Deduplicate (same file reached through overlapping candidate roots).
+  std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b) {
+    return lowerAscii(a) < lowerAscii(b);
+  });
+  files.erase(std::unique(files.begin(), files.end(),
+                          [](const std::string& a, const std::string& b) {
+                            return lowerAscii(a) == lowerAscii(b);
+                          }),
+              files.end());
+
   std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b) {
     std::string la = lowerAscii(fileStem(a));
     std::string lb = lowerAscii(fileStem(b));

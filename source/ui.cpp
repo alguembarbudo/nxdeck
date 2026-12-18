@@ -100,6 +100,7 @@ App::~App() { shutdown(); }
 bool App::init() {
   logInit();
   ensureBaseDirs();
+  logDirDiagnostics();
   logMsg("nxdeck starting (base=%s)", baseDir().c_str());
 
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {

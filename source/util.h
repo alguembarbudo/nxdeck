@@ -15,10 +15,12 @@ std::string logPath();
 
 void ensureBaseDirs();
 void logInit();
+void logDirDiagnostics();
 void logMsg(const char* fmt, ...);
 void logShutdown();
 
-// Recursively collects supported audio files under dir, sorted by name.
+// Recursively collects supported audio files under dir (plus a few fallback
+// folders on Switch), sorted by name. Logs what it sees to nxdeck.log.
 std::vector<std::string> scanAudioFiles(const std::string& dir);
 bool isSupportedAudioFile(const std::string& path);
 
