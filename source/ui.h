@@ -124,7 +124,7 @@ class App {
   PendingLoad activeLoad_{0, {}};
   LoadResult completedLoad_{};
   std::string loadingBanner_;
-  std::vector<SDL_Rect> textRects_;
+  std::unordered_map<std::string, SDL_Texture*> textTexCache_;
 
   std::string statusMsg_;
   Uint64 statusUntil_ = 0;

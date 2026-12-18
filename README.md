@@ -23,7 +23,7 @@ O Mixxx é C++20 + Qt 6 (Widgets, QML/Quick, Multimedia, SQL, etc.) e não exist
 | `source/track.*` | Decodificação FFmpeg (com `AVIOContext` próprio via stdio, pois o FFmpeg do devkitPro não traz o protocolo `file:`) → PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS (total + graves) e estimativa de BPM por autocorrelação de onsets |
 | `source/deck.*` | Transporte (play/pause/cue/seek/loop de 4 tempos), prato virtual com scratch (segurar/mover e soltar), pitch por reamostragem (estilo vitrola), EQ de 3 bandas com suavização, volume e VU meter |
 | `source/audio_engine.*` | Mixer de 2 decks + crossfader + volume master, renderizado no callback de áudio do SDL2 |
-| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ, pratos virtuais e carregamento assíncrono de faixas (thread de decode com cancelamento) |
+| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ, pratos virtuais e carregamento assíncrono de faixas (thread de decode com cancelamento). O texto é renderizado por texturas geradas a partir do bitmap 8x8 (`font8x8.h`) |
 | `source/main.cpp` | Ponto de entrada |
 | `source/font8x8.h` | Fonte bitmap 8x8 (ASCII), domínio público |
 

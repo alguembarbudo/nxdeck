@@ -14,6 +14,7 @@ namespace {
 
 constexpr int kScreenW = 1280;
 constexpr int kScreenH = 720;
+constexpr int kMaxTextTexCache = 128;
 constexpr float kPitchMin = 0.92f;
 constexpr float kPitchMax = 1.08f;
 constexpr float kEqRangeDb = 12.0f;
@@ -598,9 +599,9 @@ void App::strokeRect(const SDL_Rect& r, SDL_Color c) {
 }
 
 int App::drawText(const std::string& text, int x, int y, int scale, SDL_Color color, int align, int maxWidthPx) {
-  // Text is rasterized directly as filled rectangles from the 8x8 bitmap font.
-  // This uses the same renderer path as panels/borders/sliders (proven to work on
-  // the Switch GLES2 backend) and avoids texture sampling entirely.
+  // Text is rendered through cached textures built from the 8x8 bitmap font
+  // (scale-adjusted). This is smoother/cheaper on the Switch GLES2 backend than
+  // issuing one SDL_RenderFillRect per glyph pixel, and avoids texture atlases.
   if (scale <= 0) return 0;
   std::string s = text;
   if (maxWidthPx > 0) {
@@ -611,30 +612,49 @@ int App::drawText(const std::string& text, int x, int y, int scale, SDL_Color co
   int dx = x;
   if (align == 1) dx = x - width / 2;
   else if (align == 2) dx = x - width;
+  if (width <= 0 || scale <= 0) return width;
 
-  textRects_.clear();
-  for (size_t i = 0; i < s.size(); ++i) {
-    unsigned char c = static_cast<unsigned char>(s[i]);
-    if (c < 32 || c >= 127) c = '?';
-    const int gx = dx + static_cast<int>(i) * 8 * scale;
-    for (int row = 0; row < 8; ++row) {
-      const unsigned bits = kFont8x8[c][row];
-      int col = 0;
-      while (col < 8) {
-        if (((bits >> col) & 1u) != 0) {
-          const int start = col;
-          while (col < 8 && ((bits >> col) & 1u) != 0) ++col;
-          textRects_.push_back({gx + start * scale, y + row * scale, (col - start) * scale, scale});
-        } else {
-          ++col;
+  std::string key;
+  key.reserve(s.size() + 48);
+  key += s;
+  key += '\x1f';
+  key += std::to_string(scale);
+  key += '\x1f';
+  char cbuf[32];
+  std::snprintf(cbuf, sizeof(cbuf), "%d,%d,%d,%d", color.r, color.g, color.b, color.a);
+  key += cbuf;
+
+  auto it = textTexCache_.find(key);
+  if (it == textTexCache_.end()) {
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(32, width, 8 * scale, 32, SDL_PIXELFORMAT_RGBA8888);
+    if (!surface) return width;
+    for (size_t i = 0; i < s.size(); ++i) {
+      unsigned char c = static_cast<unsigned char>(s[i]);
+      if (c < 32 || c >= 127) c = '?';
+      for (int row = 0; row < 8; ++row) {
+        const unsigned bits = kFont8x8[c][row];
+        for (int col = 0; col < 8; ++col) {
+          if (((bits >> col) & 1u) != 0) {
+            SDL_Rect r{static_cast<int>(i * 8 * scale + col * scale),
+                        row * scale, scale, scale};
+            const Uint32 uc =
+                ((Uint32)color.r << 24) | ((Uint32)color.g << 16) | ((Uint32)color.b << 8) | (Uint32)color.a;
+            SDL_FillRect(surface, &r, uc);
+          }
         }
       }
     }
+    SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer_, surface);
+    SDL_FreeSurface(surface);
+    if (!tex) return width;
+    if (textTexCache_.size() >= kMaxTextTexCache) textTexCache_.clear();
+    textTexCache_.emplace(key, tex);
+    it = textTexCache_.find(key);
   }
-  if (!textRects_.empty()) {
-    SDL_SetRenderDrawColor(renderer_, color.r, color.g, color.b, color.a);
-    SDL_RenderFillRects(renderer_, textRects_.data(), static_cast<int>(textRects_.size()));
-  }
+
+  SDL_Texture* tex = it->second;
+  SDL_Rect dst{dx, y, width, 8 * scale};
+  SDL_RenderCopy(renderer_, tex, nullptr, &dst);
   return width;
 }
 
