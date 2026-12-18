@@ -81,7 +81,6 @@ class App {
   void drawHandheldBottom(const SDL_Rect& r);
   void drawLibraryOverlay();
   void drawEqOverlay();
-  void drawLoadingOverlay();
 
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
