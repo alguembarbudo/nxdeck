@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #include "font8x8.h"
 
@@ -107,6 +108,12 @@ bool App::init() {
     return false;
   }
 
+  loadMutex_ = SDL_CreateMutex();
+  if (!loadMutex_) {
+    logMsg("load mutex creation failed: %s", SDL_GetError());
+    return false;
+  }
+
 #ifdef __SWITCH__
   const Uint32 windowFlags = SDL_WINDOW_FULLSCREEN;
 #else
@@ -157,6 +164,17 @@ bool App::init() {
 }
 
 void App::shutdown() {
+  if (loadThread_) {
+    cancelLoad_.store(true, std::memory_order_release);
+    SDL_WaitThread(loadThread_, nullptr);
+    loadThread_ = nullptr;
+  }
+  loadInProgress_ = false;
+  loadFinished_.store(false, std::memory_order_release);
+  if (loadMutex_) {
+    SDL_DestroyMutex(loadMutex_);
+    loadMutex_ = nullptr;
+  }
   audio_.shutdown();
   if (renderer_) {
     SDL_DestroyRenderer(renderer_);
@@ -183,6 +201,8 @@ void App::run() {
     if (++frameCounter_ % 15 == 0) updateMode();
 
     processController();
+    pollLoad();
+    startNextLoad();
     draw();
     SDL_RenderPresent(renderer_);
 
@@ -405,34 +425,93 @@ void App::requestLoad(int deckIndex, const std::string& path) {
   pendingLoads_.push_back({deckIndex, path});
 }
 
-void App::performLoad(int deckIndex, const std::string& path) {
-  loadingBanner_ = sanitizeForDisplay(trackDisplayName(path));
+int SDLCALL App::loadThreadEntry(void* userdata) {
+  auto* app = static_cast<App*>(userdata);
+  if (!app) return -1;
+
+  // Keep expensive decoding/analysis below the audio callback's priority.
+  SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+  const std::string path = app->activeLoad_.path;
+  logMsg("loading %s", path.c_str());
+  LoadResult result = loadTrackPcm(path, &app->cancelLoad_);
+
+  SDL_LockMutex(app->loadMutex_);
+  app->completedLoad_ = std::move(result);
+  SDL_UnlockMutex(app->loadMutex_);
+  app->loadFinished_.store(true, std::memory_order_release);
+  return 0;
+}
+
+void App::startNextLoad() {
+  if (loadInProgress_ || pendingLoads_.empty()) return;
+
+  PendingLoad request = std::move(pendingLoads_.front());
+  pendingLoads_.erase(pendingLoads_.begin());
+
+  std::shared_ptr<const TrackPcm> track;
+  auto cached = cache_.find(request.path);
+  if (cached != cache_.end()) track = cached->second.lock();
+  if (track) {
+    audio_.deck(request.deckIndex).load(track);
+    setStatus(std::string(request.deckIndex == 0 ? "DECK A <- " : "DECK B <- ") + track->title);
+    if (handheld_) showLibrary_ = false;
+    return;
+  }
+
+  if (!loadMutex_) {
+    setStatus("LOAD FAILED: loader is unavailable");
+    return;
+  }
+
+  activeLoad_ = std::move(request);
+  loadingBanner_ = sanitizeForDisplay(trackDisplayName(activeLoad_.path));
   pointer_.pressed = false;
   listDragging_ = false;
   activeSliderId_ = 0;
-  // Show a loading frame while FFmpeg decodes on the main thread.
-  draw();
-  SDL_RenderPresent(renderer_);
+  cancelLoad_.store(false, std::memory_order_release);
+  loadFinished_.store(false, std::memory_order_release);
+  SDL_LockMutex(loadMutex_);
+  completedLoad_ = LoadResult{};
+  SDL_UnlockMutex(loadMutex_);
+  loadInProgress_ = true;
+  loadThread_ = SDL_CreateThread(&App::loadThreadEntry, "nxdeck-track-loader", this);
+  if (!loadThread_) {
+    loadInProgress_ = false;
+    loadingBanner_.clear();
+    setStatus(std::string("LOAD FAILED: ") + SDL_GetError());
+  }
+}
 
-  std::shared_ptr<const TrackPcm> track;
-  auto it = cache_.find(path);
-  if (it != cache_.end()) track = it->second.lock();
-  if (!track) {
-    logMsg("loading %s", path.c_str());
-    LoadResult res = loadTrackPcm(path);
-    if (!res.track) {
-      loadingBanner_.clear();
-      setStatus("LOAD FAILED: " + res.error);
-      logMsg("load failed: %s (%s)", path.c_str(), res.error.c_str());
-      return;
-    }
-    track = res.track;
-    cache_[path] = track;
+void App::pollLoad() {
+  if (!loadInProgress_ || !loadFinished_.load(std::memory_order_acquire)) return;
+
+  if (loadThread_) {
+    SDL_WaitThread(loadThread_, nullptr);
+    loadThread_ = nullptr;
   }
 
-  audio_.deck(deckIndex).load(track);
+  LoadResult result;
+  SDL_LockMutex(loadMutex_);
+  result = std::move(completedLoad_);
+  completedLoad_ = LoadResult{};
+  SDL_UnlockMutex(loadMutex_);
+
+  loadInProgress_ = false;
+  loadFinished_.store(false, std::memory_order_release);
   loadingBanner_.clear();
-  setStatus(std::string(deckIndex == 0 ? "DECK A <- " : "DECK B <- ") + track->title);
+
+  if (!result.track) {
+    if (result.error != "cancelled") {
+      setStatus("LOAD FAILED: " + result.error);
+      logMsg("load failed: %s (%s)", activeLoad_.path.c_str(), result.error.c_str());
+    }
+    return;
+  }
+
+  std::shared_ptr<const TrackPcm> track = std::move(result.track);
+  cache_[activeLoad_.path] = track;
+  audio_.deck(activeLoad_.deckIndex).load(track);
+  setStatus(std::string(activeLoad_.deckIndex == 0 ? "DECK A <- " : "DECK B <- ") + track->title);
   if (handheld_) showLibrary_ = false;
 }
 
@@ -577,7 +656,7 @@ void App::draw() {
   SDL_RenderClear(renderer_);
 
   const bool overlayOpen = showLibrary_ || eqDeck_ >= 0;
-  acceptInput_ = loadingBanner_.empty() && !overlayOpen;
+  acceptInput_ = !overlayOpen;
 
   drawTopBar();
   if (handheld_) {
@@ -592,12 +671,11 @@ void App::draw() {
   }
 
   if (overlayOpen) {
-    acceptInput_ = loadingBanner_.empty();
+    acceptInput_ = true;
     if (showLibrary_) drawLibraryOverlay();
     else if (eqDeck_ >= 0) drawEqOverlay();
   }
 
-  if (!loadingBanner_.empty()) drawLoadingOverlay();
   acceptInput_ = true;
 }
 
@@ -613,8 +691,10 @@ void App::drawTopBar() {
   drawText(act, handheld_ ? 210 : 196, 18, 1, activeDeck_ == 0 ? kAccentA : kAccentB);
 
   const bool hasStatus = !statusMsg_.empty() && SDL_GetTicks64() < statusUntil_;
+  const std::string loadStatus = loadingBanner_.empty() ? std::string() : "LOADING: " + loadingBanner_;
   if (handheld_) {
-    if (hasStatus) drawText(statusMsg_, 344, 14, 2, kYellow, 0, 824);
+    if (!loadStatus.empty()) drawText(loadStatus, 344, 14, 2, kYellow, 0, 824);
+    else if (hasStatus) drawText(statusMsg_, 344, 14, 2, kYellow, 0, 824);
     SDL_Rect exitR{1188, 6, 76, 32};
     if (hit(exitR)) {
       quit_ = true;
@@ -622,7 +702,9 @@ void App::drawTopBar() {
     }
     drawButton(exitR, "EXIT", kPanelHi, kTextDim, 2);
   } else {
-    if (hasStatus) {
+    if (!loadStatus.empty()) {
+      drawText(loadStatus, 1264, 14, 2, kYellow, 2, 700);
+    } else if (hasStatus) {
       drawText(statusMsg_, 1264, 14, 2, kYellow, 2, 700);
     } else {
       drawText("A:LOAD A  X:LOAD B  L/R:PLAY  ZL/ZR:CUE  Y:SYNC  B:LOOP  -:DECK  +:EXIT", 1264, 18, 1,
