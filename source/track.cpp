@@ -35,7 +35,8 @@ std::string avError(int err) {
 // Estimates tempo with a simple energy-onset autocorrelation. This is not a
 // full beat tracker: it works well for steady beats and can be corrected with
 // the HALF/DOUBLE BPM buttons in the UI.
-double estimateBpm(const std::vector<int16_t>& samples, const std::vector<int16_t>& lowSamples) {
+double estimateBpm(const std::vector<int16_t>& samples, const std::vector<int16_t>& lowSamples,
+                   const std::atomic<bool>* cancel) {
   constexpr int kHop = 512;
   const int frames = static_cast<int>(samples.size() / 2);
   const int lowFrames = static_cast<int>(lowSamples.size() / 2);
@@ -47,6 +48,7 @@ double estimateBpm(const std::vector<int16_t>& samples, const std::vector<int16_
     double sum = 0.0;
     const int base = i * kHop;
     for (int j = 0; j < kHop; ++j) {
+      if ((j & 0x3FF) == 0 && cancel && cancel->load()) return 0.0;
       double m = 0.0;
       const int f = base + j;
       m += samples[2 * f] * (1.0 / 32768.0);
@@ -66,6 +68,7 @@ double estimateBpm(const std::vector<int16_t>& samples, const std::vector<int16_
   std::vector<float> onset(n, 0.0f);
   float mean = 0.0f;
   for (int i = 1; i < n; ++i) {
+    if ((i & 0x3FF) == 0 && cancel && cancel->load()) return 0.0;
     float d = env[i] - env[i - 1];
     onset[i] = d > 0.0f ? d : 0.0f;
     mean += onset[i];
@@ -81,7 +84,10 @@ double estimateBpm(const std::vector<int16_t>& samples, const std::vector<int16_
   std::vector<double> scores(maxLag + 1, 0.0);
   for (int lag = minLag; lag <= maxLag; ++lag) {
     double r = 0.0;
-    for (int i = 0; i + lag < n; ++i) r += onset[i] * onset[i + lag];
+    for (int i = 0; i + lag < n; ++i) {
+      if ((i & 0x3FF) == 0 && cancel && cancel->load()) return 0.0;
+      r += onset[i] * onset[i + lag];
+    }
     r /= static_cast<double>(n - lag);
     const double bpm = 5625.0 / lag;
     // Mild preference for musically central tempos, which helps choose
@@ -344,7 +350,11 @@ LoadResult loadTrackPcm(const std::string& path, const std::atomic<bool>* cancel
       result.error = "cancelled";
       return result;
     }
-    track->bpm = estimateBpm(track->samples, lowSamples);
+    track->bpm = estimateBpm(track->samples, lowSamples, cancel);
+    if (cancel && cancel->load()) {
+      result.error = "cancelled";
+      return result;
+    }
   }
 
   track->valid = true;
