@@ -2,6 +2,7 @@
 
 #include <SDL.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -52,7 +53,9 @@ class App {
   // --- Actions ---
   void reloadLibrary();
   void requestLoad(int deckIndex, const std::string& path);
-  void performLoad(int deckIndex, const std::string& path);
+  void startNextLoad();
+  void pollLoad();
+  static int SDLCALL loadThreadEntry(void* userdata);
   void syncDeck(int deckIndex);
   void setStatus(const std::string& msg);
 
@@ -78,7 +81,6 @@ class App {
   void drawHandheldBottom(const SDL_Rect& r);
   void drawLibraryOverlay();
   void drawEqOverlay();
-  void drawLoadingOverlay();
 
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
@@ -107,6 +109,13 @@ class App {
   int listDragStartScroll_ = 0;
 
   std::vector<PendingLoad> pendingLoads_;
+  SDL_mutex* loadMutex_ = nullptr;
+  SDL_Thread* loadThread_ = nullptr;
+  std::atomic<bool> cancelLoad_{false};
+  std::atomic<bool> loadFinished_{false};
+  bool loadInProgress_ = false;
+  PendingLoad activeLoad_{};
+  LoadResult completedLoad_{};
   std::string loadingBanner_;
   std::vector<SDL_Rect> textRects_;
 

@@ -23,7 +23,7 @@ O Mixxx é C++20 + Qt 6 (Widgets, QML/Quick, Multimedia, SQL, etc.) e não exist
 | `source/track.*` | Decodificação FFmpeg → PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS (total + graves) e estimativa de BPM por autocorrelação de onsets |
 | `source/deck.*` | Transporte (play/pause/cue/seek/loop de 4 tempos), pitch por reamostragem (estilo vitrola), EQ de 3 bandas com suavização, volume e VU meter |
 | `source/audio_engine.*` | Mixer de 2 decks + crossfader + volume master, renderizado no callback de áudio do SDL2 |
-| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ e carregamento |
+| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ e carregamento assíncrono |
 | `source/main.cpp` | Ponto de entrada |
 | `source/font8x8.h` | Fonte bitmap 8x8 (ASCII), domínio público |
 
@@ -33,6 +33,7 @@ Ideias de design:
 - **Pitch = taxa de leitura** com interpolação linear (muda tom e tempo juntos, como vitrola). Keylock/time-stretch fica para depois.
 - **EQ** usa biquads RBJ com low shelf em 140 Hz, peaking em 1 kHz (Q 0,9) e high shelf em 4 kHz, com rampa suave de ganho para evitar cliques.
 - **BPM** é uma estimativa; a UI terá botões HALF/DOUBLE BPM para corrigir e SYNC para igualar o BPM entre os decks.
+- **Carregamento** roda em uma thread SDL que solicita prioridade baixa; a interface continua recebendo comandos enquanto o FFmpeg decodifica e calcula a waveform. O encerramento sinaliza cancelamento e aguarda a thread terminar. Novos pedidos substituem pedidos pendentes do mesmo deck e cancelam uma carga em andamento quando ela ficou obsoleta; a análise de BPM também verifica o cancelamento.
 
 ## Build
 
