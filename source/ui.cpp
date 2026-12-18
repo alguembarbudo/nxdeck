@@ -108,6 +108,12 @@ bool App::init() {
     return false;
   }
 
+  loadMutex_ = SDL_CreateMutex();
+  if (!loadMutex_) {
+    logMsg("SDL_CreateMutex failed: %s", SDL_GetError());
+    return false;
+  }
+
 #ifdef __SWITCH__
   const Uint32 windowFlags = SDL_WINDOW_FULLSCREEN;
 #else
@@ -158,6 +164,19 @@ bool App::init() {
 }
 
 void App::shutdown() {
+  if (loadThread_) {
+    cancelLoad_.store(true, std::memory_order_release);
+    SDL_WaitThread(loadThread_, nullptr);
+    loadThread_ = nullptr;
+  }
+  loadInProgress_ = false;
+  loadingBanner_.clear();
+  cancelLoad_.store(false, std::memory_order_release);
+  loadFinished_.store(false, std::memory_order_release);
+  if (loadMutex_) {
+    SDL_DestroyMutex(loadMutex_);
+    loadMutex_ = nullptr;
+  }
   audio_.shutdown();
   if (renderer_) {
     SDL_DestroyRenderer(renderer_);
@@ -184,15 +203,10 @@ void App::run() {
     if (++frameCounter_ % 15 == 0) updateMode();
 
     processController();
+    pollLoad();
+    startNextLoad();
     draw();
     SDL_RenderPresent(renderer_);
-
-    // Deferred track loading keeps draw() non-reentrant.
-    if (!pendingLoads_.empty()) {
-      PendingLoad p = pendingLoads_.front();
-      pendingLoads_.erase(pendingLoads_.begin());
-      performLoad(p.deckIndex, p.path);
-    }
 
     if (!vsync_) {
       const Uint64 elapsed = SDL_GetTicks64() - frameStart;
@@ -252,6 +266,7 @@ void App::pollPlatform() {
 #ifdef __SWITCH__
   padUpdate(&pad_);
   padDown_ = padGetButtonsDown(&pad_);
+  padHeld_ = padGetButtons(&pad_);
   stickL_ = padGetStickPos(&pad_, 0);
   stickR_ = padGetStickPos(&pad_, 1);
 
@@ -319,11 +334,41 @@ void App::processController() {
   }
 
   const u64 k = padDown_;
-  if (k == 0) return;
   if (k & HidNpadButton_Plus) {
+    if (padScratchDeck_ >= 0) {
+      audio_.deck(padScratchDeck_).endScratch();
+      padScratchDeck_ = -1;
+    }
     quit_ = true;
     return;
   }
+
+  // Hold D-pad Left/Right to scratch (audibly rewind/forward) the active deck.
+  // Releasing lets go: playback resumes if it was playing, otherwise stops.
+  {
+    const bool overlayOpen = showLibrary_ || eqDeck_ >= 0;
+    const bool scratchHeld =
+        !overlayOpen && (padHeld_ & (HidNpadButton_Left | HidNpadButton_Right)) != 0;
+    if (padScratchDeck_ >= 0 && (!scratchHeld || padScratchDeck_ != activeDeck_)) {
+      audio_.deck(padScratchDeck_).endScratch();
+      padScratchDeck_ = -1;
+    }
+    if (scratchHeld) {
+      Deck& sd = audio_.deck(activeDeck_);
+      if (sd.track()) {
+        if (padScratchDeck_ != activeDeck_) {
+          sd.beginScratch();
+          padScratchDeck_ = activeDeck_;
+        }
+        double sign = 0.0;
+        if (padHeld_ & HidNpadButton_Left) sign -= 1.0;
+        if (padHeld_ & HidNpadButton_Right) sign += 1.0;
+        sd.scratchMoveSeconds(sign * 0.9 * static_cast<double>(dt_));
+      }
+    }
+  }
+
+  if (k == 0) return;
 
   if (showLibrary_ || eqDeck_ >= 0) {
     if (k & HidNpadButton_B) {
@@ -363,8 +408,6 @@ void App::processController() {
   if (k & HidNpadButton_R) b.togglePlay();
   if (k & HidNpadButton_ZL) a.cue();
   if (k & HidNpadButton_ZR) b.cue();
-  if (k & HidNpadButton_Left) act.nudgeSeek(-4.0);
-  if (k & HidNpadButton_Right) act.nudgeSeek(4.0);
   if (k & HidNpadButton_Y) syncDeck(activeDeck_);
   if (k & HidNpadButton_B) act.toggleLoop4();
   if (k & HidNpadButton_Minus) activeDeck_ = other;
@@ -402,39 +445,127 @@ void App::reloadLibrary() {
 }
 
 void App::requestLoad(int deckIndex, const std::string& path) {
-  if (path.empty()) return;
+  if (path.empty() || deckIndex < 0 || deckIndex > 1) return;
+  const char deckName = deckIndex == 0 ? 'A' : 'B';
+
+  // Latest request for a deck replaces anything still queued for that deck.
+  pendingLoads_.erase(std::remove_if(pendingLoads_.begin(), pendingLoads_.end(),
+                                     [deckIndex](const PendingLoad& p) { return p.deckIndex == deckIndex; }),
+                      pendingLoads_.end());
+
+  // Same track already decoding for this deck: nothing to do.
+  if (loadInProgress_ && activeLoad_.deckIndex == deckIndex && activeLoad_.path == path &&
+      !cancelLoad_.load(std::memory_order_acquire)) {
+    logMsg("loader: '%s' already loading for deck %c", path.c_str(), deckName);
+    return;
+  }
+
   pendingLoads_.push_back({deckIndex, path});
+
+  // A newer choice for the same deck supersedes the decode in progress.
+  if (loadInProgress_ && activeLoad_.deckIndex == deckIndex &&
+      !cancelLoad_.load(std::memory_order_acquire)) {
+    cancelLoad_.store(true, std::memory_order_release);
+    logMsg("loader: cancelling '%s' (deck %c superseded)", activeLoad_.path.c_str(), deckName);
+  }
 }
 
-void App::performLoad(int deckIndex, const std::string& path) {
-  loadingBanner_ = sanitizeForDisplay(trackDisplayName(path));
+int SDLCALL App::loadThreadEntry(void* userdata) {
+  auto* app = static_cast<App*>(userdata);
+  if (!app) return -1;
+
+  // Lower priority keeps decoding/analysis from contending with audio mixing.
+  if (SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW) != 0) {
+    logMsg("loader: could not lower thread priority: %s", SDL_GetError());
+  }
+  const std::string path = app->activeLoad_.path;
+  const int deckIndex = app->activeLoad_.deckIndex;
+  logMsg("loading %s (deck %c)", path.c_str(), deckIndex == 0 ? 'A' : 'B');
+
+  LoadResult result = loadTrackPcm(path, &app->cancelLoad_);
+
+  SDL_LockMutex(app->loadMutex_);
+  app->completedLoad_ = std::move(result);
+  SDL_UnlockMutex(app->loadMutex_);
+  app->loadFinished_.store(true, std::memory_order_release);
+  return 0;
+}
+
+void App::startNextLoad() {
+  if (loadInProgress_ || pendingLoads_.empty()) return;
+
+  PendingLoad request = std::move(pendingLoads_.front());
+  pendingLoads_.erase(pendingLoads_.begin());
+
+  std::shared_ptr<const TrackPcm> track;
+  auto cached = cache_.find(request.path);
+  if (cached != cache_.end()) track = cached->second.lock();
+  if (track) {
+    audio_.deck(request.deckIndex).load(track);
+    setStatus(std::string(request.deckIndex == 0 ? "DECK A <- " : "DECK B <- ") + track->title);
+    if (handheld_) showLibrary_ = false;
+    return;
+  }
+
+  if (!loadMutex_) {
+    setStatus("LOAD FAILED: loader unavailable");
+    return;
+  }
+
+  activeLoad_ = std::move(request);
+  loadingBanner_ = sanitizeForDisplay(trackDisplayName(activeLoad_.path));
   pointer_.pressed = false;
   listDragging_ = false;
   activeSliderId_ = 0;
-  // Show a loading frame while FFmpeg decodes on the main thread.
-  draw();
-  SDL_RenderPresent(renderer_);
+  cancelLoad_.store(false, std::memory_order_release);
+  loadFinished_.store(false, std::memory_order_release);
+  SDL_LockMutex(loadMutex_);
+  completedLoad_ = LoadResult{};
+  SDL_UnlockMutex(loadMutex_);
+  loadInProgress_ = true;
+  loadThread_ = SDL_CreateThread(&App::loadThreadEntry, "nxdeck-track-loader", this);
+  if (!loadThread_) {
+    loadInProgress_ = false;
+    loadingBanner_.clear();
+    setStatus(std::string("LOAD FAILED: ") + SDL_GetError());
+  }
+}
 
-  std::shared_ptr<const TrackPcm> track;
-  auto it = cache_.find(path);
-  if (it != cache_.end()) track = it->second.lock();
-  if (!track) {
-    logMsg("loading %s", path.c_str());
-    LoadResult res = loadTrackPcm(path);
-    if (!res.track) {
-      loadingBanner_.clear();
-      setStatus("LOAD FAILED: " + res.error);
-      logMsg("load failed: %s (%s)", path.c_str(), res.error.c_str());
-      return;
-    }
-    track = res.track;
-    cache_[path] = track;
+void App::pollLoad() {
+  if (!loadInProgress_ || !loadFinished_.load(std::memory_order_acquire)) return;
+
+  if (loadThread_) {
+    SDL_WaitThread(loadThread_, nullptr);
+    loadThread_ = nullptr;
   }
 
-  audio_.deck(deckIndex).load(track);
+  LoadResult result;
+  SDL_LockMutex(loadMutex_);
+  result = std::move(completedLoad_);
+  completedLoad_ = LoadResult{};
+  SDL_UnlockMutex(loadMutex_);
+
+  const bool superseded = cancelLoad_.load(std::memory_order_acquire);
+  loadInProgress_ = false;
+  loadFinished_.store(false, std::memory_order_release);
+  cancelLoad_.store(false, std::memory_order_release);
   loadingBanner_.clear();
-  setStatus(std::string(deckIndex == 0 ? "DECK A <- " : "DECK B <- ") + track->title);
-  if (handheld_) showLibrary_ = false;
+
+  if (superseded || (!result.track && result.error == "cancelled")) {
+    logMsg("load cancelled: %s", activeLoad_.path.c_str());
+    return;
+  }
+  if (!result.track) {
+    setStatus("LOAD FAILED: " + result.error);
+    logMsg("load failed: %s (%s)", activeLoad_.path.c_str(), result.error.c_str());
+    return;
+  }
+
+  std::shared_ptr<const TrackPcm> track = std::move(result.track);
+  cache_[activeLoad_.path] = track;
+  audio_.deck(activeLoad_.deckIndex).load(track);
+  setStatus(std::string(activeLoad_.deckIndex == 0 ? "DECK A <- " : "DECK B <- ") + track->title);
+  if (handheld_ && pendingLoads_.empty()) showLibrary_ = false;
 }
 
 void App::syncDeck(int deckIndex) {
@@ -569,6 +700,115 @@ bool App::slider(int id, const SDL_Rect& r, float& t, bool vertical, bool enable
   return changed;
 }
 
+void App::fillCircle(int cx, int cy, int radius, SDL_Color c) {
+  if (radius <= 0) return;
+  SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+  for (int dy = -radius; dy <= radius; dy += 2) {
+    const float t = static_cast<float>(dy) / static_cast<float>(radius);
+    const int half = static_cast<int>(std::sqrt(std::max(0.0f, 1.0f - t * t)) * radius);
+    SDL_Rect row{cx - half, cy + dy, half * 2 + 1, 2};
+    SDL_RenderFillRect(renderer_, &row);
+  }
+}
+
+void App::strokeCircle(int cx, int cy, int radius, SDL_Color c) {
+  if (radius <= 0) return;
+  SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, c.a);
+  constexpr int kSegs = 72;
+  int px = cx + radius;
+  int py = cy;
+  for (int i = 1; i <= kSegs; ++i) {
+    const float a = static_cast<float>(i) * 2.0f * kPi / static_cast<float>(kSegs);
+    const int nx = cx + static_cast<int>(std::lround(std::cos(a) * radius));
+    const int ny = cy + static_cast<int>(std::lround(std::sin(a) * radius));
+    SDL_RenderDrawLine(renderer_, px, py, nx, ny);
+    px = nx;
+    py = ny;
+  }
+}
+
+void App::handlePlatter(int idx, int cx, int cy, int radius) {
+  Deck& d = audio_.deck(idx);
+  const bool has = static_cast<bool>(d.track());
+
+  if (scratchDeck_ == idx && (!pointer_.down || !acceptInput_)) {
+    d.endScratch();
+    scratchDeck_ = -1;
+    return;
+  }
+  if (!pointer_.down || !acceptInput_) return;
+
+  const float dx = pointer_.x - static_cast<float>(cx);
+  const float dy = pointer_.y - static_cast<float>(cy);
+  const float dist = std::sqrt(dx * dx + dy * dy);
+  const double angle = static_cast<double>(std::atan2(dy, dx));
+
+  if (scratchDeck_ == idx) {
+    if (!has) {
+      d.endScratch();
+      scratchDeck_ = -1;
+      return;
+    }
+    double delta = angle - scratchLastAngle_;
+    while (delta > kPi) delta -= 2.0 * kPi;
+    while (delta < -kPi) delta += 2.0 * kPi;
+    scratchLastAngle_ = angle;
+    // One full turn of the virtual platter = 1.8 s of audio (33 1/3 RPM feel).
+    d.scratchMoveSeconds(delta / (2.0 * kPi) * 1.8);
+    return;
+  }
+
+  if (pointer_.pressed && has && dist <= static_cast<float>(radius + 8) && scratchDeck_ < 0) {
+    scratchDeck_ = idx;
+    scratchLastAngle_ = angle;
+    activeDeck_ = idx;
+    d.beginScratch();
+    pointer_.pressed = false;
+  }
+}
+
+void App::drawPlatter(int idx, int cx, int cy, int radius) {
+  Deck& d = audio_.deck(idx);
+  auto track = d.track();
+  const bool has = static_cast<bool>(track);
+  const bool scratching = d.isScratching();
+  const SDL_Color acc = idx == 0 ? kAccentA : kAccentB;
+
+  const SDL_Color rim = scratching ? kYellow : (activeDeck_ == idx ? withAlpha(acc, 230) : kBorder);
+  fillCircle(cx, cy, radius + 2, rim);
+  fillCircle(cx, cy, radius - 1, has ? SDL_Color{17, 19, 28, 255} : SDL_Color{14, 16, 24, 255});
+
+  if (!has) {
+    drawText("NO DISC", cx, cy - (radius >= 60 ? 8 : 4), radius >= 60 ? 2 : 1, kTextFaint, 1);
+    return;
+  }
+
+  strokeCircle(cx, cy, static_cast<int>(radius * 0.86f), withAlpha(kBorder, 170));
+  strokeCircle(cx, cy, static_cast<int>(radius * 0.68f), withAlpha(kBorder, 120));
+  strokeCircle(cx, cy, static_cast<int>(radius * 0.50f), withAlpha(kBorder, 120));
+
+  const int labelR = std::max(8, static_cast<int>(radius * 0.28f));
+  fillCircle(cx, cy, labelR, idx == 0 ? SDL_Color{16, 78, 96, 255} : SDL_Color{104, 54, 24, 255});
+  strokeCircle(cx, cy, labelR, withAlpha(acc, 220));
+  drawText(idx == 0 ? "A" : "B", cx, cy - (radius >= 60 ? 8 : 4), radius >= 60 ? 2 : 1, acc, 1);
+
+  // Marker spoke rotating with the playhead (1 turn = 1.8 s at 33 1/3 RPM).
+  const double rev = d.positionSeconds() / 1.8;
+  const double frac = rev - std::floor(rev);
+  const double ang = frac * 2.0 * kPi - kPi * 0.5;
+  const double ca = std::cos(ang);
+  const double sa = std::sin(ang);
+  const double r0 = static_cast<double>(labelR + 2);
+  const double r1 = static_cast<double>(radius - 4);
+  SDL_SetRenderDrawColor(renderer_, kWhite.r, kWhite.g, kWhite.b, 255);
+  SDL_RenderDrawLine(renderer_, cx + static_cast<int>(std::lround(ca * r0)),
+                     cy + static_cast<int>(std::lround(sa * r0)),
+                     cx + static_cast<int>(std::lround(ca * r1)),
+                     cy + static_cast<int>(std::lround(sa * r1)));
+  fillCircle(cx + static_cast<int>(std::lround(ca * (r1 - 2))),
+             cy + static_cast<int>(std::lround(sa * (r1 - 2))), radius >= 60 ? 4 : 3, kYellow);
+}
+
 // ---------------------------------------------------------------------------
 // Screens
 // ---------------------------------------------------------------------------
@@ -578,7 +818,7 @@ void App::draw() {
   SDL_RenderClear(renderer_);
 
   const bool overlayOpen = showLibrary_ || eqDeck_ >= 0;
-  acceptInput_ = loadingBanner_.empty() && !overlayOpen;
+  acceptInput_ = !overlayOpen;
 
   drawTopBar();
   if (handheld_) {
@@ -593,12 +833,11 @@ void App::draw() {
   }
 
   if (overlayOpen) {
-    acceptInput_ = loadingBanner_.empty();
+    acceptInput_ = true;
     if (showLibrary_) drawLibraryOverlay();
     else if (eqDeck_ >= 0) drawEqOverlay();
   }
 
-  if (!loadingBanner_.empty()) drawLoadingOverlay();
   acceptInput_ = true;
 }
 
@@ -614,8 +853,10 @@ void App::drawTopBar() {
   drawText(act, handheld_ ? 210 : 196, 18, 1, activeDeck_ == 0 ? kAccentA : kAccentB);
 
   const bool hasStatus = !statusMsg_.empty() && SDL_GetTicks64() < statusUntil_;
+  const std::string loadStatus = loadingBanner_.empty() ? std::string() : "LOADING: " + loadingBanner_;
   if (handheld_) {
-    if (hasStatus) drawText(statusMsg_, 344, 14, 2, kYellow, 0, 824);
+    if (!loadStatus.empty()) drawText(loadStatus, 344, 14, 2, kYellow, 0, 824);
+    else if (hasStatus) drawText(statusMsg_, 344, 14, 2, kYellow, 0, 824);
     SDL_Rect exitR{1188, 6, 76, 32};
     if (hit(exitR)) {
       quit_ = true;
@@ -623,10 +864,12 @@ void App::drawTopBar() {
     }
     drawButton(exitR, "EXIT", kPanelHi, kTextDim, 2);
   } else {
-    if (hasStatus) {
+    if (!loadStatus.empty()) {
+      drawText(loadStatus, 1264, 14, 2, kYellow, 2, 700);
+    } else if (hasStatus) {
       drawText(statusMsg_, 1264, 14, 2, kYellow, 2, 700);
     } else {
-      drawText("A:LOAD A  X:LOAD B  L/R:PLAY  ZL/ZR:CUE  Y:SYNC  B:LOOP  -:DECK  +:EXIT", 1264, 18, 1,
+      drawText("A:LOAD A X:LOAD B L/R:PLAY ZL/ZR:CUE Y:SYNC B:LOOP -:DECK DPAD:SCRATCH +:EXIT", 1264, 18, 1,
                kTextFaint, 2, 700);
     }
   }
@@ -730,7 +973,12 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     drawText("/ " + formatTime(d.duration()), x + 88, y + 54, 2, kTextDim);
     if (loopOn) drawText("LOOP 4", x + w, y + 54, 2, kYellow, 2, 80);
 
-    drawDeckWaveform(idx, {x, y + 78, w, 74});
+    const int discR = 42;
+    const int discCx = x + w - discR;
+    const int discCy = y + 114;
+    drawDeckWaveform(idx, {x, y + 78, w - 96, 74});
+    handlePlatter(idx, discCx, discCy, discR);
+    drawPlatter(idx, discCx, discCy, discR);
 
     const int ty = y + 162;
     const int th = 48;
@@ -827,10 +1075,15 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   drawText("/ " + formatTime(d.duration()), x + 88, y + 74, 2, kTextDim);
   if (loopOn) drawText("LOOP 4", x + w, y + 74, 2, kYellow, 2, 80);
 
-  drawDeckWaveform(idx, {x, y + 100, w, 120});
+  const int discR = 87;
+  const int discCx = x + discR;
+  const int discCy = y + 100 + discR;
+  drawDeckWaveform(idx, {x + 186, y + 100, w - 186, 174});
+  handlePlatter(idx, discCx, discCy, discR);
+  drawPlatter(idx, discCx, discCy, discR);
 
-  const int ty = y + 236;
-  const int th = 88;
+  const int ty = y + 286;
+  const int th = 72;
   SDL_Rect cueR{x, ty, 150, th};
   SDL_Rect playR{x + 164, ty, 250, th};
   SDL_Rect syncR{x + 428, ty, 170, th};
@@ -852,12 +1105,12 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
              playing ? kOnGreen : kGreen, 3, has);
   drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 3, has);
 
-  const int sy = y + 338;
-  const int sh = 52;
-  SDL_Rect backR{x, sy, 140, sh};
-  SDL_Rect fwdR{x + 148, sy, 140, sh};
-  SDL_Rect setCueR{x + 296, sy, 150, sh};
-  SDL_Rect loopR{x + 454, sy, 144, sh};
+  const int sy = y + 370;
+  const int sh = 46;
+  SDL_Rect backR{x, sy, 136, sh};
+  SDL_Rect fwdR{x + 144, sy, 136, sh};
+  SDL_Rect setCueR{x + 288, sy, 160, sh};
+  SDL_Rect loopR{x + 456, sy, 142, sh};
   if (hit(backR, has)) {
     d.nudgeSeek(-10.0);
     pointer_.pressed = false;
@@ -881,19 +1134,19 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has);
   drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has);
 
-  drawText("PITCH", x, y + 420, 2, kTextDim);
-  SDL_Rect pr{x + 88, y + 406, 424, 44};
+  drawText("PITCH", x, y + 442, 2, kTextDim);
+  SDL_Rect pr{x + 88, y + 428, 424, 44};
   float pe = deckPitchT(d.rate());
   if (slider(SID_HH_PITCH_A + idx, pr, pe, false, has)) d.setRate(kPitchMin + pe * (kPitchMax - kPitchMin));
   drawSlider(pr, deckPitchT(d.rate()), false, acc, has);
-  SDL_Rect zeroR{x + 520, y + 406, 78, 44};
+  SDL_Rect zeroR{x + 520, y + 428, 78, 44};
   if (hit(zeroR, has)) {
     d.setRate(1.0);
     pointer_.pressed = false;
   }
   drawButton(zeroR, "0%", kPanelHi, kTextDim, 2, has);
 
-  const int by = y + 468;
+  const int by = y + 480;
   const int bh = 44;
   SDL_Rect halfR{x, by, 140, bh};
   SDL_Rect dblR{x + 149, by, 170, bh};
@@ -1091,12 +1344,14 @@ void App::drawLibraryList(const SDL_Rect& area, int rowH, int gap, int textScale
         requestLoad(0, library_[idx]);
         pointer_.pressed = false;
         listDragging_ = false;
+        if (handheld_) showLibrary_ = false;
         break;
       }
       if (pointIn(bB, pointer_.x, pointer_.y)) {
         requestLoad(1, library_[idx]);
         pointer_.pressed = false;
         listDragging_ = false;
+        if (handheld_) showLibrary_ = false;
         break;
       }
       if (pointIn(row, pointer_.x, pointer_.y)) {
@@ -1193,7 +1448,11 @@ void App::drawLibraryOverlay() {
   drawButton(dnR, "DN", kPanelHi, kText, 2);
 
   drawLibraryList({32, 78, 1216, 540}, 44, 4, 2, true);
-  drawText("Tap a track, then LOAD A or LOAD B. Drag to scroll.  B: close", 36, 648, 2, kTextDim);
+  if (!loadingBanner_.empty()) {
+    drawText("LOADING: " + loadingBanner_, 36, 648, 2, kYellow, 0, 1208);
+  } else {
+    drawText("Tap a track, then LOAD A or LOAD B. Drag to scroll.  B: close", 36, 648, 2, kTextDim);
+  }
 }
 
 void App::drawEqOverlay() {
@@ -1238,15 +1497,6 @@ void App::drawEqOverlay() {
   }
   drawButton(resetR, "RESET", kPanelHi, kYellow, 2);
   drawButton(closeR, "CLOSE", kPanelHi, kText, 2);
-}
-
-void App::drawLoadingOverlay() {
-  fillRect({0, 0, kScreenW, kScreenH}, SDL_Color{0, 0, 0, 150});
-  const SDL_Rect p{340, 300, 600, 120};
-  fillRect(p, kPanel);
-  strokeRect(p, kAccentA);
-  drawText("LOADING TRACK", p.x + p.w / 2, p.y + 24, 2, kAccentA, 1);
-  drawText(loadingBanner_, p.x + p.w / 2, p.y + 62, 3, kText, 1, p.w - 40);
 }
 
 }  // namespace nx

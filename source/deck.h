@@ -37,6 +37,15 @@ class Deck {
   void seekSeconds(double sec);
   void nudgeSeek(double deltaSec);
 
+  // Virtual platter / scratch. beginScratch grabs the virtual vinyl, then
+  // scratchMoveSeconds() moves it by deltaSeconds of audio (positive =
+  // forward), and endScratch() lets go: resumes playback if it was playing,
+  // or stays paused at the new position.
+  void beginScratch();
+  void scratchMoveSeconds(double deltaSeconds);
+  void endScratch();
+  bool isScratching() const;
+
   void setRate(double rate);
   double rate() const { return rate_.load(); }
   void setBpmScale(double scale);
@@ -78,10 +87,14 @@ class Deck {
   double cuePoint_ = 0.0;     // frames
   bool playing_ = false;
   bool loopActive_ = false;
+  bool scratching_ = false;
   double loopStart_ = 0.0;    // frames
   double loopEnd_ = 0.0;      // frames
+  double scratchTarget_ = 0.0;  // frames, where the virtual platter points
   uint64_t gen_ = 0;          // bumped by every transport discontinuity
   std::atomic<bool> resetFilters_{true};
+
+  double normalizeScratchPosLocked(double pos) const;
 
   std::atomic<double> rate_{1.0};
   std::atomic<double> bpmScale_{1.0};

@@ -15,6 +15,7 @@ constexpr float kEqMidQ = 0.9f;
 constexpr float kEqHighHz = 4000.0f;
 constexpr double kMinRate = 0.5;
 constexpr double kMaxRate = 2.0;
+constexpr double kMaxScratchStep = 4.0;  // max playback speed while scratching
 
 }  // namespace
 
@@ -29,7 +30,9 @@ bool Deck::load(std::shared_ptr<const TrackPcm> track) {
     cuePoint_ = 0.0;
     playing_ = false;
     loopActive_ = false;
+    scratching_ = false;
     loopStart_ = loopEnd_ = 0.0;
+    scratchTarget_ = 0.0;
     ++gen_;
   }
   loopEnabled_.store(false);
@@ -45,7 +48,9 @@ void Deck::unload() {
     cuePoint_ = 0.0;
     playing_ = false;
     loopActive_ = false;
+    scratching_ = false;
     loopStart_ = loopEnd_ = 0.0;
+    scratchTarget_ = 0.0;
     ++gen_;
   }
   loopEnabled_.store(false);
@@ -83,6 +88,7 @@ void Deck::togglePlay() {
 void Deck::stop() {
   std::lock_guard<std::mutex> lock(mtx_);
   playing_ = false;
+  scratching_ = false;
   pos_ = cuePoint_;
   ++gen_;
 }
@@ -91,6 +97,7 @@ void Deck::cue() {
   std::lock_guard<std::mutex> lock(mtx_);
   if (!track_) return;
   playing_ = false;
+  scratching_ = false;
   pos_ = cuePoint_;
   ++gen_;
 }
@@ -106,10 +113,51 @@ void Deck::seekSeconds(double sec) {
   if (!track_) return;
   const double total = static_cast<double>(track_->frames());
   pos_ = clampd(sec * kSampleRate, 0.0, std::max(0.0, total - 1.0));
+  scratching_ = false;
   ++gen_;
 }
 
 void Deck::nudgeSeek(double deltaSec) { seekSeconds(positionSeconds() + deltaSec); }
+
+double Deck::normalizeScratchPosLocked(double p) const {
+  const double total = track_ ? static_cast<double>(track_->frames()) : 0.0;
+  if (total <= 2.0) return 0.0;
+  const double maxPos = total - 2.0;
+  if (loopActive_ && loopEnd_ > loopStart_ + 8.0) {
+    const double len = loopEnd_ - loopStart_;
+    double rel = std::fmod(p - loopStart_, len);
+    if (rel < 0.0) rel += len;
+    return clampd(loopStart_ + rel, 0.0, maxPos);
+  }
+  return clampd(p, 0.0, maxPos);
+}
+
+void Deck::beginScratch() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!track_) return;
+  scratching_ = true;
+  scratchTarget_ = normalizeScratchPosLocked(pos_);
+  ++gen_;  // invalidate any in-flight audio-thread snapshot
+}
+
+void Deck::scratchMoveSeconds(double deltaSeconds) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!track_ || !scratching_) return;
+  scratchTarget_ = normalizeScratchPosLocked(scratchTarget_ + deltaSeconds * kSampleRate);
+}
+
+void Deck::endScratch() {
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (!scratching_) return;
+  pos_ = scratchTarget_;
+  scratching_ = false;
+  ++gen_;
+}
+
+bool Deck::isScratching() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  return scratching_;
+}
 
 void Deck::setRate(double rate) { rate_.store(clampd(rate, kMinRate, kMaxRate)); }
 
@@ -210,7 +258,8 @@ void Deck::renderAdd(float* outL, float* outR, int frames, float channelGain) {
   std::shared_ptr<const TrackPcm> track;
   double pos = 0.0, loopStart = 0.0, loopEnd = 0.0;
   uint64_t gen = 0;
-  bool playing = false, loopActive = false;
+  bool playing = false, loopActive = false, scratching = false;
+  double scratchTarget = 0.0;
   {
     std::lock_guard<std::mutex> lock(mtx_);
     track = track_;
@@ -219,16 +268,33 @@ void Deck::renderAdd(float* outL, float* outR, int frames, float channelGain) {
     loopActive = loopActive_;
     loopStart = loopStart_;
     loopEnd = loopEnd_;
+    scratching = scratching_;
+    scratchTarget = scratchTarget_;
     gen = gen_;
   }
 
-  if (!track || !playing || !track->valid) {
+  if (!track || (!playing && !scratching) || !track->valid) {
     meterL_.store(meterL_.load() * 0.7f);
     meterR_.store(meterR_.load() * 0.7f);
     return;
   }
 
   const double rate = clampd(rate_.load(), kMinRate, kMaxRate);
+  double step = rate;
+  bool scratchStill = false;
+  if (scratching) {
+    const double delta = scratchTarget - pos;
+    if (std::fabs(delta) < 0.5) {
+      // Platter held still: like a vinyl record not moving, output silence.
+      scratchStill = true;
+      pos = scratchTarget;
+      step = 0.0;
+    } else {
+      // Chase the platter target across this buffer so the audio pitch follows
+      // the drag speed (clamped so wild flicks stay listenable).
+      step = clampd(delta / static_cast<double>(frames), -kMaxScratchStep, kMaxScratchStep);
+    }
+  }
   const float gain = channelGain;
 
   // Smoothly move EQ gains toward their targets to avoid clicks/zipper noise.
@@ -262,15 +328,24 @@ void Deck::renderAdd(float* outL, float* outR, int frames, float channelGain) {
   float peakL = 0.0f, peakR = 0.0f;
 
   for (int i = 0; i < frames; ++i) {
+    if (scratchStill) break;
     if (looping && pos >= loopEnd) pos = loopStart + std::fmod(pos - loopEnd, loopLen);
+    if (looping && pos < loopStart) pos = loopEnd - std::fmod(loopStart - pos, loopLen);
     int idx = static_cast<int>(pos);
     if (idx < 0) {
       pos = 0.0;
       idx = 0;
     }
     if (idx >= total - 1) {
-      finished = true;
-      break;
+      if (scratching) {
+        // Clamp at the very end of the track while scratching instead of
+        // treating it as playback finished.
+        pos = std::max(0.0, static_cast<double>(total - 2));
+        idx = total - 2;
+      } else {
+        finished = true;
+        break;
+      }
     }
     const float frac = static_cast<float>(pos - idx);
     const float l0 = pcm[2 * idx] * (1.0f / 32768.0f);
@@ -291,7 +366,7 @@ void Deck::renderAdd(float* outL, float* outR, int frames, float channelGain) {
     if (al > peakL) peakL = al;
     if (ar > peakR) peakR = ar;
 
-    pos += rate;
+    pos += step;
   }
 
   if (finished) {

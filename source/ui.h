@@ -2,6 +2,7 @@
 
 #include <SDL.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -52,7 +53,9 @@ class App {
   // --- Actions ---
   void reloadLibrary();
   void requestLoad(int deckIndex, const std::string& path);
-  void performLoad(int deckIndex, const std::string& path);
+  void startNextLoad();
+  void pollLoad();
+  static int SDLCALL loadThreadEntry(void* userdata);
   void syncDeck(int deckIndex);
   void setStatus(const std::string& msg);
 
@@ -66,6 +69,10 @@ class App {
                   bool enabled = true);
   void drawSlider(const SDL_Rect& r, float t, bool vertical, SDL_Color fill, bool enabled = true);
   bool slider(int id, const SDL_Rect& r, float& t, bool vertical, bool enabled = true);
+  void fillCircle(int cx, int cy, int radius, SDL_Color c);
+  void strokeCircle(int cx, int cy, int radius, SDL_Color c);
+  void handlePlatter(int idx, int cx, int cy, int radius);
+  void drawPlatter(int idx, int cx, int cy, int radius);
 
   // --- Screens ---
   void draw();
@@ -78,7 +85,6 @@ class App {
   void drawHandheldBottom(const SDL_Rect& r);
   void drawLibraryOverlay();
   void drawEqOverlay();
-  void drawLoadingOverlay();
 
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
@@ -105,8 +111,18 @@ class App {
   bool listDragging_ = false;
   float listDragStartY_ = 0.0f;
   int listDragStartScroll_ = 0;
+  int scratchDeck_ = -1;         // platter being dragged with touch/mouse (-1 = none)
+  double scratchLastAngle_ = 0.0;
+  int padScratchDeck_ = -1;      // deck being scratched with D-pad left/right
 
   std::vector<PendingLoad> pendingLoads_;
+  SDL_mutex* loadMutex_ = nullptr;
+  SDL_Thread* loadThread_ = nullptr;
+  std::atomic<bool> cancelLoad_{false};
+  std::atomic<bool> loadFinished_{false};
+  bool loadInProgress_ = false;
+  PendingLoad activeLoad_{0, {}};
+  LoadResult completedLoad_{};
   std::string loadingBanner_;
   std::vector<SDL_Rect> textRects_;
 
@@ -120,6 +136,7 @@ class App {
 #ifdef __SWITCH__
   PadState pad_{};
   u64 padDown_ = 0;
+  u64 padHeld_ = 0;
   HidAnalogStickState stickL_{};
   HidAnalogStickState stickR_{};
 #endif

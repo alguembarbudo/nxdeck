@@ -4,7 +4,7 @@ Homebrew de DJ nativo para Nintendo Switch (Atmosphère/homebrew), inspirado nas
 
 Construído em C++17 com **SDL2 + libnx + FFmpeg** (toolchain devkitPro/devkitA64).
 
-> **Status:** MVP inicial — já compila e gera `nxdeck.nro`. Inclui motor de áudio (decodificação FFmpeg, 2 decks, crossfader, volume, EQ de 3 bandas, pitch, BPM/sync, cue e loop de 4 tempos) e interface SDL2 com layout para TV (mesa completa) e modo portátil (touch, decks simplificados, biblioteca e EQ em overlays). Ainda **não foi testado em hardware físico**.
+> **Status:** MVP funcional — compila, gera `nxdeck.nro` e foi testado em Switch real e no emulador Fritchii (modo TV e modo portátil). Inclui motor de áudio (decodificação FFmpeg assíncrona, 2 decks, crossfader, volume, EQ de 3 bandas, pitch, BPM/sync, cue, loop de 4 tempos, pratos virtuais com scratch) e interface SDL2 com layout para TV (mesa completa) e modo portátil (touch, decks simplificados, biblioteca e EQ em overlays).
 
 ## Por que não portar o Mixxx inteiro?
 
@@ -20,10 +20,10 @@ O Mixxx é C++20 + Qt 6 (Widgets, QML/Quick, Multimedia, SQL, etc.) e não exist
 |---|---|
 | `source/util.*` | Base no SD (`sdmc:/switch/nxdeck`), log, varredura recursiva de músicas, formatação de tempo |
 | `source/mixer_dsp.h` | Biquads RBJ (low shelf / peaking / high shelf), crossfader de potência constante, soft clip |
-| `source/track.*` | Decodificação FFmpeg → PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS (total + graves) e estimativa de BPM por autocorrelação de onsets |
-| `source/deck.*` | Transporte (play/pause/cue/seek/loop de 4 tempos), pitch por reamostragem (estilo vitrola), EQ de 3 bandas com suavização, volume e VU meter |
+| `source/track.*` | Decodificação FFmpeg (com `AVIOContext` próprio via stdio, pois o FFmpeg do devkitPro não traz o protocolo `file:`) → PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS (total + graves) e estimativa de BPM por autocorrelação de onsets |
+| `source/deck.*` | Transporte (play/pause/cue/seek/loop de 4 tempos), prato virtual com scratch (segurar/mover e soltar), pitch por reamostragem (estilo vitrola), EQ de 3 bandas com suavização, volume e VU meter |
 | `source/audio_engine.*` | Mixer de 2 decks + crossfader + volume master, renderizado no callback de áudio do SDL2 |
-| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ e carregamento |
+| `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ, pratos virtuais e carregamento assíncrono de faixas (thread de decode com cancelamento) |
 | `source/main.cpp` | Ponto de entrada |
 | `source/font8x8.h` | Fonte bitmap 8x8 (ASCII), domínio público |
 
@@ -67,7 +67,7 @@ Coloque os arquivos em:
 sdmc:/switch/nxdeck/music/
 ```
 
-Subpastas são varridas recursivamente. A lista inicial de extensões é `.mp3`, `.flac`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.aiff`, `.aif` (os formatos realmente suportados dependem dos decoders habilitados no build do FFmpeg do devkitPro).
+Subpastas são varridas recursivamente. A lista inicial de extensões é `.mp3`, `.flac`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.aiff`, `.aif` (sem diferenciar maiúsculas/minúsculas; os formatos realmente suportados dependem dos decoders habilitados no build do FFmpeg do devkitPro). Além de `sdmc:/switch/nxdeck/music/`, o scan aceita pastas alternativas comuns (`sdmc:/switch/nxdeck/`, `sdmc:/switch/music/`, `sdmc:/nxdeck/music/`, `sdmc:/nxdeck/`, `sdmc:/music/`).
 
 O log fica em `sdmc:/switch/nxdeck/nxdeck.log`.
 
@@ -79,7 +79,9 @@ O log fica em `sdmc:/switch/nxdeck/nxdeck.log`.
 
 ### Controles
 
-Toque/mouse: todos os botões e sliders da tela. No modo portátil, `LIBRARY` e `EQ` abrem os overlays.
+Toque/mouse: todos os botões e sliders da tela. No modo portátil, `LIBRARY` e `EQ` abrem os overlays. **Pratos virtuais:** arraste o disco de um deck com o dedo/mouse para fazer scratch (um giro completo = 1,8 s de áudio); solte para retomar do ponto em que parou. Arrastar funciona mesmo com o deck pausado, e o som do scratch sai na hora.
+
+O carregamento das faixas roda em segundo plano (thread separada): a interface continua responsiva e mostra `LOADING: <faixa>` na barra superior. Pedir outra faixa para o mesmo deck cancela a carga anterior.
 
 Controle (Joy-Con/Pro Controller):
 
@@ -89,7 +91,7 @@ Controle (Joy-Con/Pro Controller):
 | L / R | Play/Pause Deck A / Deck B |
 | ZL / ZR | CUE (voltar ao cue point) Deck A / Deck B |
 | D-Pad Cima/Baixo | Navegar na biblioteca |
-| D-Pad Esq./Dir. | Seek -4 s / +4 s no deck ativo |
+| D-Pad Esq./Dir. (segurar) | Scratch audível (ré/passa) no deck ativo; soltar retoma ou para |
 | Y | SYNC do deck ativo com o BPM do outro deck |
 | B | Liga/desliga loop de 4 tempos (fecha overlay quando aberto) |
 | - | Alternar deck ativo (A/B) |
