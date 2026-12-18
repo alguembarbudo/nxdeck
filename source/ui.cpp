@@ -206,13 +206,6 @@ void App::run() {
     draw();
     SDL_RenderPresent(renderer_);
 
-    // Deferred track loading keeps draw() non-reentrant.
-    if (!pendingLoads_.empty()) {
-      PendingLoad p = pendingLoads_.front();
-      pendingLoads_.erase(pendingLoads_.begin());
-      performLoad(p.deckIndex, p.path);
-    }
-
     if (!vsync_) {
       const Uint64 elapsed = SDL_GetTicks64() - frameStart;
       if (elapsed < 16) SDL_Delay(static_cast<Uint32>(16 - elapsed));
