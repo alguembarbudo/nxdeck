@@ -414,7 +414,22 @@ void App::reloadLibrary() {
 }
 
 void App::requestLoad(int deckIndex, const std::string& path) {
-  if (path.empty()) return;
+  if (path.empty() || deckIndex < 0 || deckIndex > 1) return;
+
+  // Keep only the latest queued request for this deck.
+  pendingLoads_.erase(
+      std::remove_if(pendingLoads_.begin(), pendingLoads_.end(),
+                     [deckIndex](const PendingLoad& item) { return item.deckIndex == deckIndex; }),
+      pendingLoads_.end());
+
+  if (loadInProgress_ && activeLoad_.deckIndex == deckIndex) {
+    const bool alreadySuperseded = cancelLoad_.load(std::memory_order_acquire);
+    if (activeLoad_.path == path && !alreadySuperseded) return;
+
+    // Do not let a slow, older selection replace the user's latest choice.
+    cancelLoad_.store(true, std::memory_order_release);
+  }
+
   pendingLoads_.push_back({deckIndex, path});
 }
 
@@ -491,9 +506,13 @@ void App::pollLoad() {
   completedLoad_ = LoadResult{};
   SDL_UnlockMutex(loadMutex_);
 
+  const bool superseded = cancelLoad_.load(std::memory_order_acquire);
   loadInProgress_ = false;
   loadFinished_.store(false, std::memory_order_release);
   loadingBanner_.clear();
+
+  // A result may have completed just before cancellation was requested.
+  if (superseded || result.error == "cancelled") return;
 
   if (!result.track) {
     if (result.error != "cancelled") {
@@ -1239,6 +1258,10 @@ void App::drawLibraryOverlay() {
   char cnt[48];
   std::snprintf(cnt, sizeof(cnt), "%d TRACKS", static_cast<int>(library_.size()));
   drawText(cnt, 232, 38, 2, kTextDim);
+  if (!loadingBanner_.empty()) {
+    const char* deckLabel = activeLoad_.deckIndex == 0 ? "A" : "B";
+    drawText(std::string("LOADING ") + deckLabel + ": " + loadingBanner_, 460, 38, 2, kYellow, 0, 390);
+  }
   drawText("sdmc:/switch/nxdeck/music/", 232, 58, 1, kTextFaint);
 
   SDL_Rect closeR{1244 - 100, 26, 100, 40};
