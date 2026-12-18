@@ -984,14 +984,14 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     drawText(name, x, y + 8, 2, acc);
     if (bpmKnown) std::snprintf(buf, sizeof(buf), "%.1f BPM", bpm);
     else std::snprintf(buf, sizeof(buf), "--.- BPM");
-    drawText(buf, x + 108, y + 8, 2, bpmKnown ? kText : kTextFaint, 0, 150);
+    drawText(buf, x + 108, y + 8, 2, bpmKnown ? kText : kTextFaint, 0, 180);
     std::snprintf(buf, sizeof(buf), "%+.1f%%", (rate - 1.0) * 100.0);
     drawText(buf, x + w, y + 8, 2, std::fabs(rate - 1.0) < 0.0005 ? kTextDim : kText, 2);
 
     drawText(has ? track->title : std::string("NO TRACK LOADED"), x, y + 34, 2, has ? kText : kTextFaint, 0, w);
     drawText(formatTime(d.positionSeconds()), x, y + 54, 2, acc);
     drawText("/ " + formatTime(d.duration()), x + 88, y + 54, 2, kTextDim);
-    if (loopOn) drawText("LOOP 4", x + w, y + 54, 2, kYellow, 2, 80);
+    if (loopOn) drawText("LOOP 4", x + w, y + 54, 2, kYellow, 2, 120);
 
     const int discR = 42;
     const int discCx = x + w - discR;
@@ -1086,14 +1086,14 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   drawText(name, x, y + 10, 3, acc);
   if (bpmKnown) std::snprintf(buf, sizeof(buf), "%.1f BPM", bpm);
   else std::snprintf(buf, sizeof(buf), "--.- BPM");
-  drawText(buf, x + 160, y + 10, 3, bpmKnown ? kText : kTextFaint, 0, 216);
+  drawText(buf, x + 160, y + 10, 3, bpmKnown ? kText : kTextFaint, 0, 260);
   std::snprintf(buf, sizeof(buf), "%+.1f%%", (rate - 1.0) * 100.0);
   drawText(buf, x + w, y + 10, 3, std::fabs(rate - 1.0) < 0.0005 ? kTextDim : kText, 2);
 
   drawText(has ? track->title : std::string("NO TRACK LOADED"), x, y + 44, 3, has ? kText : kTextFaint, 0, w);
   drawText(formatTime(d.positionSeconds()), x, y + 74, 2, acc);
   drawText("/ " + formatTime(d.duration()), x + 88, y + 74, 2, kTextDim);
-  if (loopOn) drawText("LOOP 4", x + w, y + 74, 2, kYellow, 2, 80);
+  if (loopOn) drawText("LOOP 4", x + w, y + 74, 2, kYellow, 2, 120);
 
   const int discR = 87;
   const int discCx = x + discR;
@@ -1469,7 +1469,7 @@ void App::drawLibraryOverlay() {
 
   drawLibraryList({32, 78, 1216, 540}, 44, 4, 2, true);
   if (!loadingBanner_.empty()) {
-    drawText("LOADING: " + loadingBanner_, 36, 648, 2, kYellow, 0, 1208);
+    drawText("LOADING: " + loadingBanner_, 36, 648, 2, kYellow, 0, 1240);
   } else {
     drawText("Tap a track, then LOAD A or LOAD B. Drag to scroll.  B: close", 36, 648, 2, kTextDim);
   }
