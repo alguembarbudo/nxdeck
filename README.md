@@ -33,7 +33,7 @@ Ideias de design:
 - **Pitch = taxa de leitura** com interpolação linear (muda tom e tempo juntos, como vitrola). Keylock/time-stretch fica para depois.
 - **EQ** usa biquads RBJ com low shelf em 140 Hz, peaking em 1 kHz (Q 0,9) e high shelf em 4 kHz, com rampa suave de ganho para evitar cliques.
 - **BPM** é uma estimativa; a UI terá botões HALF/DOUBLE BPM para corrigir e SYNC para igualar o BPM entre os decks.
-- **Carregamento** roda em uma thread SDL de baixa prioridade; a interface continua recebendo comandos enquanto o FFmpeg decodifica e calcula a waveform. O encerramento sinaliza cancelamento e aguarda a thread terminar.
+- **Carregamento** roda em uma thread SDL que solicita prioridade baixa; a interface continua recebendo comandos enquanto o FFmpeg decodifica e calcula a waveform. O encerramento sinaliza cancelamento e aguarda a thread terminar.
 
 ## Build
 
