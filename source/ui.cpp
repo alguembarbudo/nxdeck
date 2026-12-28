@@ -376,6 +376,14 @@ void App::processController() {
 
   if (k == 0) return;
 
+  if ((k & HidNpadButton_StickL) && (k & HidNpadButton_StickR)) {
+    streamingMode_ = !streamingMode_;
+    showLibrary_ = false;
+    eqDeck_ = -1;
+    setStatus(streamingMode_ ? "STREAM MODE: BOUNDED PCM" : "LOCAL MODE: FULL TRACK");
+    return;
+  }
+
   if (showLibrary_ || eqDeck_ >= 0) {
     if (k & HidNpadButton_B) {
       showLibrary_ = false;
@@ -415,7 +423,8 @@ void App::processController() {
       if (audio_.streamPlaying(deckIndex)) {
         audio_.pauseStream(deckIndex);
       } else if (!audio_.playStream(deckIndex)) {
-        setStatus(audio_.streamFailed(deckIndex) ? "STREAM DECODE FAILED" : "STREAM BUFFERING");
+        setStatus(audio_.streamFailed(deckIndex) ? "STREAM DECODE FAILED" :
+                  (audio_.streamEnded(deckIndex) ? "STREAM ENDED - RELOAD TRACK" : "STREAM BUFFERING"));
       }
     } else {
       audio_.deck(deckIndex).togglePlay();
@@ -925,7 +934,7 @@ void App::drawTopBar() {
   std::string act = std::string("ACTIVE: ") + (activeDeck_ == 0 ? "A" : "B");
   drawText(act, handheld_ ? 210 : 196, 18, 1, activeDeck_ == 0 ? kAccentA : kAccentB);
 
-  SDL_Rect streamModeR{handheld_ ? 274 : 266, 7, 74, 30};
+  SDL_Rect streamModeR{handheld_ ? 258 : 266, 7, 74, 30};
   if (hit(streamModeR)) {
     streamingMode_ = !streamingMode_;
     pointer_.pressed = false;
@@ -969,11 +978,13 @@ void App::drawDeckWaveform(int idx, const SDL_Rect& r) {
     const int innerW = r.w - 16;
     const bool ready = audio_.streamReady(idx);
     const bool failed = audio_.streamFailed(idx);
+    const bool ended = audio_.streamEnded(idx);
     const std::size_t buffered = audio_.streamBufferedFrames(idx);
     const double fill = static_cast<double>(buffered) /
                         static_cast<double>(audio_.streamBufferCapacityFrames());
-    drawText(failed ? "STREAM ERROR" : (audio_.streamPlaying(idx) ? "STREAMING PCM" :
-             (ready ? "STREAM READY" : "BUFFERING PCM")),
+    drawText(failed ? "STREAM ERROR" : (ended ? "STREAM ENDED" :
+             (audio_.streamPlaying(idx) ? "STREAMING PCM" :
+             (ready ? "STREAM READY" : "BUFFERING PCM"))),
              r.x + r.w / 2, innerY + 2, 2, failed ? kRed : (ready ? kGreen : kTextDim), 1);
     const SDL_Rect bar{innerX, innerY + r.h / 2 - 5, innerW, 10};
     fillRect(bar, kPanelHi);
@@ -1103,7 +1114,8 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     if (hit(playR, has)) {
       if (streaming) {
         const bool ok = playing ? audio_.pauseStream(idx) : audio_.playStream(idx);
-        if (!ok && !playing) setStatus(audio_.streamFailed(idx) ? "STREAM DECODE FAILED" : "STREAM BUFFERING");
+        if (!ok && !playing) setStatus(audio_.streamFailed(idx) ? "STREAM DECODE FAILED" :
+                                       (audio_.streamEnded(idx) ? "STREAM ENDED - RELOAD TRACK" : "STREAM BUFFERING"));
       } else {
         d.togglePlay();
       }
