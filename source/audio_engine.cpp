@@ -203,6 +203,11 @@ bool AudioEngine::streamPlaying(int deckIndex) const noexcept {
   return streamRenderer_[deckIndex].playing();
 }
 
+bool AudioEngine::streamEnded(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1) return false;
+  return streamRenderer_[deckIndex].ended();
+}
+
 std::string AudioEngine::streamTitle(int deckIndex) const {
   if (deckIndex < 0 || deckIndex > 1 || !streamRequested_[deckIndex].load(std::memory_order_acquire)) return {};
   return streamTitles_[deckIndex];
