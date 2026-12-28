@@ -2,19 +2,26 @@
 
 #include <SDL.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 
+#include "audio_command.h"
 #include "deck.h"
 #include "mixer_dsp.h"
+#include "session_registry.h"
+#include "stream_deck_renderer.h"
+#include "track_session.h"
 #include "util.h"
 
 namespace nx {
 
-// Two-deck mixer rendered into the SDL2 audio callback. SDL2 on Switch uses
-// the console's Audio Renderer under the hood (audren). A future backend can
-// implement the same render() contract directly on libnx audren, e.g. to
-// experiment with independent cue/headphone outputs.
+// Two-deck mixer rendered into the SDL2 audio callback. The original
+// whole-track Deck path remains the default/fallback. A bounded streamed path
+// can be selected independently per deck through loadStream().
 class AudioEngine {
  public:
   AudioEngine() = default;
@@ -28,6 +35,17 @@ class AudioEngine {
   Deck& deck(int index) { return decks_[index]; }
   const Deck& deck(int index) const { return decks_[index]; }
 
+  // Control-thread API for the incremental stream path. loadStream() starts a
+  // worker and queues a generation-tagged session; playback remains paused
+  // until playStream() is called. Reaping/joining always happens off audio.
+  bool loadStream(int deckIndex, const std::string& path);
+  bool playStream(int deckIndex);
+  bool pauseStream(int deckIndex);
+  bool unloadStream(int deckIndex);
+  void reapStreamSessions();
+  std::size_t streamBufferedFrames(int deckIndex) const noexcept;
+  bool streamSelected(int deckIndex) const noexcept;
+
   void setCrossfader(float x) { xfade_.store(clampf(x, -1.0f, 1.0f)); }
   float crossfader() const { return xfade_.load(); }
   void setMasterVolume(float v) { masterVolume_.store(clampf(v, 0.0f, 1.0f)); }
@@ -39,9 +57,22 @@ class AudioEngine {
 
  private:
   static constexpr int kChunk = 512;
+  static constexpr std::size_t kStreamSessionCapacity = 8;
   static void SDLCALL audioCallback(void* userdata, Uint8* stream, int len);
+  bool queueStreamCommand(int deckIndex, AudioCommandType type);
 
   Deck decks_[2];
+  AudioSessionRegistry<TrackSession, kStreamSessionCapacity> streamRegistry_[2];
+  DeckCommandQueue<> streamCommands_[2];
+  StreamDeckRenderer streamRenderer_[2];
+
+  // Control-thread-only ownership. The registry exposes raw pointers to the
+  // audio callback, but unique_ptr destruction remains on this thread.
+  std::array<std::array<std::unique_ptr<TrackSession>, kStreamSessionCapacity>, 2> streamOwners_{};
+  std::uint64_t nextStreamGeneration_[2] = {1, 1};
+  std::uint64_t requestedStreamGeneration_[2] = {0, 0};
+  std::atomic<bool> streamRequested_[2] = {false, false};
+
   std::atomic<float> xfade_{0.0f};
   std::atomic<float> masterVolume_{0.9f};
   std::atomic<float> masterPeak_{0.0f};
