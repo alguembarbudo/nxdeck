@@ -19,20 +19,21 @@ Projects worth studying:
 - Switify: https://github.com/DomazinUS/Switify
 - NXpotify: https://github.com/etonedemid/NXpotify
 - sys-tune: https://github.com/HookedBehemoth/sys-tune
+- NXMusic: https://github.com/emirluau/NXMusic
 
-NXpotify is a separate Spotify Connect receiver and requires Premium. Switify is a separate native client/overlay. They demonstrate that Spotify playback on Switch is possible, but they do not establish permission to feed Spotify recordings into a third-party DJ mixer.
+NXpotify is a separate Spotify Connect receiver and requires Premium. Switify is a separate native client/overlay. NXMusic is the most relevant discovery: its README says it streams YouTube Music in a Switch background sysmodule and can import Spotify playlists/liked songs by matching their metadata to YouTube Music results. This is not Spotify audio playback; the matched track is resolved from YouTube Music. NXMusic's README also states that it uses an approach ported from yt-dlp research and asks users to export YouTube Music browser cookies. Treat it as an architecture reference only, not as an authorized Deck source.
 
-Spotify's current Developer Policy is explicit: it says not to permit a device or system to segue, mix, remix, or overlap Spotify Content with any other audio content, including other Spotify Content. Its Developer Terms also prohibit stream ripping and unauthorized capture/copying. That directly rules out routing Spotify tracks into Deck A/B for beatmatching, EQ, pitch changes, crossfading or DJ transitions under the standard developer terms.
+There is a separate official Spotify DJ integration with selected apps (Cross DJ, djay, eDJing, rekordbox, VirtualDJ and Serato) on supported mobile/desktop platforms. Spotify's support page requires Premium and lists iOS, Android, Mac and Windows; Nintendo Switch is not a supported device in that list. Spotify's announced Developer Policy for new developer applications expressly says a device/system must not segue, mix, remix or overlap Spotify Content with any other audio content, including Spotify Content. Existing developers are scheduled for the updated terms on January 7, 2027; new developers must comply from signup. Spotify staff also stated that the standard Developer Platform does not have an application process granting an exception to the DJ-mixing restriction.
 
-Decision: do not decode, capture, re-route or mix Spotify audio into Deck A/B. A future Spotify integration may be limited to metadata or remote playback controls, subject to the current Spotify Developer Terms and approval requirements. External Spotify Connect playback must remain outside the nxdeck mixer.
+Decision: do not decode, capture, re-route or mix Spotify audio into Deck A/B without a direct Spotify Partner authorization that explicitly covers this product and Switch. A standard Web API/Connect app is not such an authorization. An external Spotify Connect client remains separate from the nxdeck mixer.
 
 ## YouTube Music
 
 The YouTube Data API provides catalogue/metadata capabilities, not a supported raw audio feed for third-party DJ decks. YouTube's API policy guide explicitly says API clients must not offer audio-track separation or background playback of the YouTube player, and the policy also prohibits unauthorized downloading/caching or offline playback.
 
-Decision: do not use stream extraction, signature deciphering, unofficial media URLs, DRM workarounds or background-playback circumvention to feed YouTube Music audio into the decks. A future catalog/search/deep-link integration can be evaluated against the current YouTube API terms, but audio must remain in an authorized YouTube player.
+NXMusic is an existing Switch homebrew player that claims YouTube Music streaming, but it uses an unofficial stream-resolution approach, browser-session cookies and a background sysmodule. Its audio path belongs to that separate service; its README does not describe a public PCM/IPC feed into another app's mixer. Its license is GPL-3.0-or-later, whereas nxdeck currently declares GPL-2.0-only, so copying its implementation would also raise a license-compatibility problem.
 
-A Switch companion such as sys-tune-streaming can be investigated as a separate playback application, not as a source for nxdeck's mixer.
+Decision: do not copy NXMusic's extractor, use exported Google session cookies, resolve hidden media URLs, or capture its background audio into Deck A/B. A catalog/search/deep-link integration can be evaluated against current YouTube API terms, but playback must remain in an authorized YouTube player. NXMusic can be run as a separate app, not as a source for the nxdeck mixer.
 
 ## Alternative: a real cloud library for DJ use
 
