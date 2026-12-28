@@ -20,7 +20,12 @@ O Mixxx é C++20 + Qt 6 (Widgets, QML/Quick, Multimedia, SQL, etc.) e não exist
 |---|---|
 | `source/util.*` | Base no SD (`sdmc:/switch/nxdeck`), log, varredura recursiva de músicas, formatação de tempo |
 | `source/mixer_dsp.h` | Biquads RBJ (low shelf / peaking / high shelf), crossfader de potência constante, soft clip |
-| `source/track.*` | Decodificação FFmpeg (com `AVIOContext` próprio via stdio, pois o FFmpeg do devkitPro não traz o protocolo `file:`) → PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS (total + graves) e estimativa de BPM por autocorrelação de onsets |
+| `source/track.*` | Caminho LOCAL legado: decodificação FFmpeg para PCM estéreo S16 48 kHz em memória (máx. 20 min), waveform RMS e estimativa de BPM |
+| `source/track_stream.*` | Caminho STREAM: decodificação FFmpeg incremental de arquivos locais para PCM estéreo S16 48 kHz, sem carregar a faixa inteira |
+| `source/track_session.*` | Worker de decodificação por deck, cancelamento, metadados e ciclo de vida fora do callback |
+| `source/pcm_stream_buffer.h` | Ring SPSC limitado a aproximadamente 2,73 s de PCM por deck; silêncio e contador em underrun |
+| `source/audio_command.h` / `source/session_registry.h` | Comandos fixos com geração e tabela de sessões com confirmação antes da liberação de memória |
+| `source/stream_deck_renderer.h` | Consumidor de áudio incremental com reamostragem e EQ de 3 bandas |
 | `source/deck.*` | Transporte (play/pause/cue/seek/loop de 4 tempos), prato virtual com scratch (segurar/mover e soltar), pitch por reamostragem (estilo vitrola), EQ de 3 bandas com suavização, volume e VU meter |
 | `source/audio_engine.*` | Mixer de 2 decks + crossfader + volume master, renderizado no callback de áudio do SDL2 |
 | `source/ui.*` | Interface SDL2 1280x720 (modo TV e modo portátil), entrada por toque/Joy-Con/mouse, biblioteca, overlays de EQ, pratos virtuais e carregamento assíncrono de faixas (thread de decode com cancelamento). O texto é renderizado por texturas geradas a partir do bitmap 8x8 (`font8x8.h`) |
@@ -29,7 +34,7 @@ O Mixxx é C++20 + Qt 6 (Widgets, QML/Quick, Multimedia, SQL, etc.) e não exist
 
 Ideias de design:
 
-- **PCM em memória** em vez de streaming: o callback de áudio fica simples e sem underruns, o seek é exato e dá para calcular waveform/BPM no carregamento. O custo é memória (~192 KB/s por faixa).
+- **Dois caminhos de leitura:** LOCAL mantém o PCM completo para waveform/BPM e seek preciso; STREAM usa decoder incremental e buffer limitado (~512 KiB por deck), reduzindo a memória independente da duração da faixa. O renderer STREAM já passa pelo callback real do AudioEngine, mas o fallback LOCAL ainda usa o caminho antigo com mutex.
 - **Pitch = taxa de leitura** com interpolação linear (muda tom e tempo juntos, como vitrola). Keylock/time-stretch fica para depois.
 - **EQ** usa biquads RBJ com low shelf em 140 Hz, peaking em 1 kHz (Q 0,9) e high shelf em 4 kHz, com rampa suave de ganho para evitar cliques.
 - **BPM** é uma estimativa; a UI terá botões HALF/DOUBLE BPM para corrigir e SYNC para igualar o BPM entre os decks.
@@ -71,6 +76,14 @@ Subpastas são varridas recursivamente. A lista inicial de extensões é `.mp3`,
 
 O log fica em `sdmc:/switch/nxdeck/nxdeck.log`.
 
+### Modo STREAM incremental (preview)
+
+Use o botão `STREAM/LOCAL` na barra superior, ou clique nos dois sticks juntos no controle, para escolher como as próximas faixas serão carregadas. A biblioteca continua sendo a mesma: em LOCAL, a faixa inteira é decodificada para memória; em STREAM, o FFmpeg alimenta um ring PCM limitado em segundo plano. O botão PLAY só é aceito depois de aproximadamente 85 ms de pré-buffer (ou quando uma faixa curta já terminou de decodificar).
+
+No modo STREAM estão disponíveis Play/Pause, pitch, volume, EQ de 3 bandas e crossfader. A tela mostra título, tempo, estado do decoder e ocupação do buffer. CUE/seek, loop, scratch, BPM sync e waveform detalhada ficam desativados nesse modo até a implementação dos comandos de transporte e da análise incremental. O modo LOCAL mantém os controles completos já existentes.
+
+O stream atual trabalha com arquivos locais. Navidrome/OpenSubsonic e URLs HTTP(S) autorizadas continuam como próximas fontes planejadas; Spotify e YouTube Music não são capturados nem extraídos para os decks.
+
 ### Arquivos para teste
 
 - `nxdeck.nro` (gerado na raiz do projeto) → copie para `sdmc:/switch/nxdeck/nxdeck.nro` e abra pelo hbmenu (preferencialmente via title override, segurando R no álbum, para ter mais memória e acesso completo ao áudio). Também é possível enviar por rede com `nxlink -s nxdeck.nro`.
@@ -99,6 +112,7 @@ Controle (Joy-Con/Pro Controller):
 | Analógico direito (X / Y) | Pitch / volume do deck ativo |
 | Stick esquerdo (clique) | Abrir/fechar EQ (modo portátil) |
 | Stick direito (clique) | Abrir/fechar biblioteca (modo portátil) |
+| Dois sticks juntos | Alternar o modo de carregamento STREAM / LOCAL |
 | + | Sair |
 
 ## Roteiro

@@ -1,0 +1,97 @@
+name: Host DSP tests
+
+on:
+  push:
+    branches: ["main", "feat/**", "fix/**"]
+  pull_request:
+
+jobs:
+  mixer-dsp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C++ compiler
+        run: sudo apt-get update && sudo apt-get install -y g++
+      - name: Run standalone DSP tests
+        run: bash tests/run_host_tests.sh
+
+  incremental-ffmpeg-stream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 and FFmpeg development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ pkg-config libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev libavutil-dev
+      - name: Build TrackSession integration test
+        run: |
+          mkdir -p build/host-tests
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+            -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
+            source/track_stream.cpp source/track_session.cpp source/util.cpp tests/track_stream_test.cpp \
+            -o build/host-tests/track_session_test \
+            $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
+      - name: Decode synthetic WAV through bounded PCM session
+        run: build/host-tests/track_session_test
+      - name: Build streamed deck callback consumer test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+            -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
+            source/track_stream.cpp source/track_session.cpp source/util.cpp tests/stream_deck_renderer_test.cpp \
+            -o build/host-tests/stream_deck_renderer_test \
+            $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
+      - name: Validate streamed deck mixing and lifetime
+        run: build/host-tests/stream_deck_renderer_test
+      - name: Build AudioEngine streamed playback integration test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+            -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
+            source/audio_engine.cpp source/deck.cpp source/util.cpp \
+            source/track_stream.cpp source/track_session.cpp tests/audio_engine_stream_test.cpp \
+            -o build/host-tests/audio_engine_stream_test \
+            $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
+      - name: Render incremental file through AudioEngine callback entry
+        run: build/host-tests/audio_engine_stream_test
+
+  switch-nro:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:20260219
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Switch toolchain and portlibs
+        run: |
+          test -n "$DEVKITPRO"
+          export DEVKITA64="$DEVKITPRO/devkitA64"
+          export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
+          export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          PKG_CONFIG="$PORTLIBS_PREFIX/bin/aarch64-none-elf-pkg-config"
+          test -x "$DEVKITA64/bin/aarch64-none-elf-g++"
+          test -x "$PKG_CONFIG"
+          "$DEVKITA64/bin/aarch64-none-elf-g++" --version
+          "$PKG_CONFIG" --list-all | grep -E '(^sdl2 |^libavformat |^libavcodec |^libswresample |^libavutil )'
+          "$PKG_CONFIG" --modversion sdl2 libavformat libavcodec libswresample libavutil
+      - name: Dry-run Makefile and validate target linker flags
+        run: |
+          export DEVKITA64="$DEVKITPRO/devkitA64"
+          export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
+          export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          mkdir -p build
+          make -n
+      - name: Build Switch NRO
+        run: |
+          export DEVKITA64="$DEVKITPRO/devkitA64"
+          export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
+          export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          make -j2
+      - name: Verify NRO artifact
+        run: |
+          test -s nxdeck.nro
+          sha256sum nxdeck.nro
+      - name: Upload Switch NRO
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxdeck-switch-nro
+          path: nxdeck.nro
+          if-no-files-found: error
+          retention-days: 7

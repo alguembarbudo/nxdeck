@@ -148,7 +148,10 @@ bool App::init() {
   if (SDL_GetRendererInfo(renderer_, &rinfo) == 0 && rinfo.name) rendererName_ = rinfo.name;
   logMsg("renderer: %s (vsync=%d)", rendererName_.c_str(), vsync_ ? 1 : 0);
 
-  audio_.init();
+  if (!audio_.init()) {
+    logMsg("audio initialization failed: %s", audio_.status().c_str());
+    return false;
+  }
 
 #ifdef __SWITCH__
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -188,6 +191,7 @@ void App::shutdown() {
     window_ = nullptr;
   }
   if (SDL_WasInit(0) != 0) SDL_Quit();
+  logShutdown();
 }
 
 void App::run() {
@@ -205,6 +209,7 @@ void App::run() {
 
     processController();
     pollLoad();
+    audio_.reapStreamSessions();  // Reclaim retired decoder sessions off the audio thread.
     startNextLoad();
     draw();
     SDL_RenderPresent(renderer_);
@@ -354,7 +359,7 @@ void App::processController() {
       audio_.deck(padScratchDeck_).endScratch();
       padScratchDeck_ = -1;
     }
-    if (scratchHeld) {
+    if (scratchHeld && !audio_.streamSelected(activeDeck_)) {
       Deck& sd = audio_.deck(activeDeck_);
       if (sd.track()) {
         if (padScratchDeck_ != activeDeck_) {
@@ -370,6 +375,14 @@ void App::processController() {
   }
 
   if (k == 0) return;
+
+  if ((k & HidNpadButton_StickL) && (k & HidNpadButton_StickR)) {
+    streamingMode_ = !streamingMode_;
+    showLibrary_ = false;
+    eqDeck_ = -1;
+    setStatus(streamingMode_ ? "STREAM MODE: BOUNDED PCM" : "LOCAL MODE: FULL TRACK");
+    return;
+  }
 
   if (showLibrary_ || eqDeck_ >= 0) {
     if (k & HidNpadButton_B) {
@@ -405,12 +418,34 @@ void App::processController() {
   }
   if (k & HidNpadButton_Up) moveSelection(-1);
   if (k & HidNpadButton_Down) moveSelection(1);
-  if (k & HidNpadButton_L) a.togglePlay();
-  if (k & HidNpadButton_R) b.togglePlay();
-  if (k & HidNpadButton_ZL) a.cue();
-  if (k & HidNpadButton_ZR) b.cue();
+  auto togglePlayback = [this](int deckIndex) {
+    if (audio_.streamSelected(deckIndex)) {
+      if (audio_.streamPlaying(deckIndex)) {
+        audio_.pauseStream(deckIndex);
+      } else if (!audio_.playStream(deckIndex)) {
+        setStatus(audio_.streamFailed(deckIndex) ? "STREAM DECODE FAILED" :
+                  (audio_.streamEnded(deckIndex) ? "STREAM ENDED - RELOAD TRACK" : "STREAM BUFFERING"));
+      }
+    } else {
+      audio_.deck(deckIndex).togglePlay();
+    }
+  };
+
+  if (k & HidNpadButton_L) togglePlayback(0);
+  if (k & HidNpadButton_R) togglePlayback(1);
+  if (k & HidNpadButton_ZL) {
+    if (audio_.streamSelected(0)) setStatus("CUE/SEEK NOT YET AVAILABLE IN STREAM MODE");
+    else a.cue();
+  }
+  if (k & HidNpadButton_ZR) {
+    if (audio_.streamSelected(1)) setStatus("CUE/SEEK NOT YET AVAILABLE IN STREAM MODE");
+    else b.cue();
+  }
   if (k & HidNpadButton_Y) syncDeck(activeDeck_);
-  if (k & HidNpadButton_B) act.toggleLoop4();
+  if (k & HidNpadButton_B) {
+    if (audio_.streamSelected(activeDeck_)) setStatus("LOOP NOT YET AVAILABLE IN STREAM MODE");
+    else act.toggleLoop4();
+  }
   if (k & HidNpadButton_Minus) activeDeck_ = other;
   if (handheld_ && (k & HidNpadButton_StickR)) {
     showLibrary_ = !showLibrary_;
@@ -498,6 +533,29 @@ void App::startNextLoad() {
   PendingLoad request = std::move(pendingLoads_.front());
   pendingLoads_.erase(pendingLoads_.begin());
 
+  if (!streamingMode_ && audio_.streamSelected(request.deckIndex)) {
+    if (!audio_.unloadStream(request.deckIndex)) {
+      setStatus("STREAM SWITCH BUSY: TRY AGAIN");
+      return;
+    }
+  }
+
+  if (streamingMode_) {
+    pointer_.pressed = false;
+    listDragging_ = false;
+    activeSliderId_ = 0;
+    loadingBanner_ = sanitizeForDisplay(trackDisplayName(request.path));
+    const bool loaded = audio_.loadStream(request.deckIndex, request.path);
+    loadingBanner_.clear();
+    if (loaded) {
+      setStatus(std::string("STREAM ") + (request.deckIndex == 0 ? "A" : "B") + ": BUFFERING");
+      if (handheld_ && pendingLoads_.empty()) showLibrary_ = false;
+    } else {
+      setStatus(std::string("STREAM LOAD FAILED: ") + trackDisplayName(request.path));
+    }
+    return;
+  }
+
   std::shared_ptr<const TrackPcm> track;
   auto cached = cache_.find(request.path);
   if (cached != cache_.end()) track = cached->second.lock();
@@ -570,6 +628,10 @@ void App::pollLoad() {
 }
 
 void App::syncDeck(int deckIndex) {
+  if (audio_.streamSelected(deckIndex) || audio_.streamSelected(1 - deckIndex)) {
+    setStatus("BPM SYNC NOT YET AVAILABLE IN STREAM MODE");
+    return;
+  }
   Deck& d = audio_.deck(deckIndex);
   Deck& o = audio_.deck(1 - deckIndex);
   const double mine = d.baseBpm();
@@ -749,6 +811,10 @@ void App::strokeCircle(int cx, int cy, int radius, SDL_Color c) {
 
 void App::handlePlatter(int idx, int cx, int cy, int radius) {
   Deck& d = audio_.deck(idx);
+  if (audio_.streamSelected(idx)) {
+    if (scratchDeck_ == idx) scratchDeck_ = -1;
+    return;
+  }
   const bool has = static_cast<bool>(d.track());
 
   if (scratchDeck_ == idx && (!pointer_.down || !acceptInput_)) {
@@ -790,8 +856,9 @@ void App::handlePlatter(int idx, int cx, int cy, int radius) {
 void App::drawPlatter(int idx, int cx, int cy, int radius) {
   Deck& d = audio_.deck(idx);
   auto track = d.track();
-  const bool has = static_cast<bool>(track);
-  const bool scratching = d.isScratching();
+  const bool streaming = audio_.streamSelected(idx);
+  const bool has = streaming || static_cast<bool>(track);
+  const bool scratching = !streaming && d.isScratching();
   const SDL_Color acc = idx == 0 ? kAccentA : kAccentB;
 
   const SDL_Color rim = scratching ? kYellow : (activeDeck_ == idx ? withAlpha(acc, 230) : kBorder);
@@ -810,10 +877,12 @@ void App::drawPlatter(int idx, int cx, int cy, int radius) {
   const int labelR = std::max(8, static_cast<int>(radius * 0.28f));
   fillCircle(cx, cy, labelR, idx == 0 ? SDL_Color{16, 78, 96, 255} : SDL_Color{104, 54, 24, 255});
   strokeCircle(cx, cy, labelR, withAlpha(acc, 220));
-  drawText(idx == 0 ? "A" : "B", cx, cy - (radius >= 60 ? 8 : 4), radius >= 60 ? 2 : 1, acc, 1);
+  drawText(streaming ? "S" : (idx == 0 ? "A" : "B"),
+           cx, cy - (radius >= 60 ? 8 : 4), radius >= 60 ? 2 : 1, acc, 1);
 
-  // Marker spoke rotating with the playhead (1 turn = 1.8 s at 33 1/3 RPM).
-  const double rev = d.positionSeconds() / 1.8;
+  // Marker spoke rotates with the playhead for local and streamed tracks.
+  const double position = streaming ? audio_.streamPositionSeconds(idx) : d.positionSeconds();
+  const double rev = position / 1.8;
   const double frac = rev - std::floor(rev);
   const double ang = frac * 2.0 * kPi - kPi * 0.5;
   const double ca = std::cos(ang);
@@ -872,6 +941,16 @@ void App::drawTopBar() {
   std::string act = std::string("ACTIVE: ") + (activeDeck_ == 0 ? "A" : "B");
   drawText(act, handheld_ ? 210 : 196, 18, 1, activeDeck_ == 0 ? kAccentA : kAccentB);
 
+  SDL_Rect streamModeR{handheld_ ? 258 : 266, 7, 74, 30};
+  if (hit(streamModeR)) {
+    streamingMode_ = !streamingMode_;
+    pointer_.pressed = false;
+    setStatus(streamingMode_ ? "STREAM MODE: BOUNDED PCM" : "LOCAL MODE: FULL TRACK");
+  }
+  drawButton(streamModeR, streamingMode_ ? "STREAM" : "LOCAL",
+             streamingMode_ ? kIndigoBg : kPanelHi,
+             streamingMode_ ? kIndigoFg : kTextDim, 1);
+
   const bool hasStatus = !statusMsg_.empty() && SDL_GetTicks64() < statusUntil_;
   const std::string loadStatus = loadingBanner_.empty() ? std::string() : "LOADING: " + loadingBanner_;
   if (handheld_) {
@@ -889,7 +968,7 @@ void App::drawTopBar() {
     } else if (hasStatus) {
       drawText(statusMsg_, 1264, 14, 2, kYellow, 2, 700);
     } else {
-      drawText("A:LOAD A X:LOAD B L/R:PLAY ZL/ZR:CUE Y:SYNC B:LOOP -:DECK DPAD:SCRATCH +:EXIT", 1264, 18, 1,
+      drawText("A:LOAD A X:LOAD B L/R:PLAY ZL/ZR:CUE Y:SYNC B:LOOP L+R:STREAM MODE -:DECK +:EXIT", 1264, 18, 1,
                kTextFaint, 2, 700);
     }
   }
@@ -900,6 +979,29 @@ void App::drawDeckWaveform(int idx, const SDL_Rect& r) {
   fillRect(r, kWaveBg);
   strokeRect(r, kBorder);
   Deck& d = audio_.deck(idx);
+  if (audio_.streamSelected(idx)) {
+    const int innerX = r.x + 8;
+    const int innerY = r.y + 8;
+    const int innerW = r.w - 16;
+    const bool ready = audio_.streamReady(idx);
+    const bool failed = audio_.streamFailed(idx);
+    const bool ended = audio_.streamEnded(idx);
+    const std::size_t buffered = audio_.streamBufferedFrames(idx);
+    const double fill = static_cast<double>(buffered) /
+                        static_cast<double>(audio_.streamBufferCapacityFrames());
+    drawText(failed ? "STREAM ERROR" : (ended ? "STREAM ENDED" :
+             (audio_.streamPlaying(idx) ? "STREAMING PCM" :
+             (ready ? "STREAM READY" : "BUFFERING PCM"))),
+             r.x + r.w / 2, innerY + 2, 2, failed ? kRed : (ready ? kGreen : kTextDim), 1);
+    const SDL_Rect bar{innerX, innerY + r.h / 2 - 5, innerW, 10};
+    fillRect(bar, kPanelHi);
+    fillRect({bar.x, bar.y, static_cast<int>(static_cast<double>(bar.w) * clampd(fill, 0.0, 1.0)), bar.h}, idx == 0 ? kAccentA : kAccentB);
+    char info[64];
+    std::snprintf(info, sizeof(info), "%zu / %zu FRAMES", buffered,
+                  audio_.streamBufferCapacityFrames());
+    drawText(info, r.x + r.w / 2, innerY + r.h - 20, 1, kTextFaint, 1);
+    return;
+  }
   auto t = d.track();
   if (!t) {
     drawText("LOAD A TRACK", r.x + r.w / 2, r.y + r.h / 2 - 8, 2, kTextFaint, 1);
@@ -959,15 +1061,20 @@ void App::drawDeckWaveform(int idx, const SDL_Rect& r) {
 
 void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   Deck& d = audio_.deck(idx);
-  auto track = d.track();
-  const bool has = static_cast<bool>(track);
+  const bool streaming = audio_.streamSelected(idx);
+  auto track = streaming ? std::shared_ptr<const TrackPcm>{} : d.track();
+  const bool has = streaming || static_cast<bool>(track);
   const SDL_Color acc = idx == 0 ? kAccentA : kAccentB;
   const char* name = idx == 0 ? "DECK A" : "DECK B";
-  bool playing = d.isPlaying();
-  double rate = d.rate();
-  bool loopOn = d.loopEnabled();
-  const double bpm = d.effectiveBpm();
-  const bool bpmKnown = has && d.baseBpm() > 0.0;
+  bool playing = streaming ? audio_.streamPlaying(idx) : d.isPlaying();
+  const double rate = d.rate();
+  bool loopOn = !streaming && d.loopEnabled();
+  const double bpm = streaming ? 0.0 : d.effectiveBpm();
+  const bool bpmKnown = !streaming && has && d.baseBpm() > 0.0;
+  const std::string streamTitle = streaming ? audio_.streamTitle(idx) : std::string();
+  const std::string title = streaming ? streamTitle : (track ? track->title : std::string("NO TRACK LOADED"));
+  const double position = streaming ? audio_.streamPositionSeconds(idx) : d.positionSeconds();
+  const double duration = streaming ? audio_.streamDurationSeconds(idx) : d.duration();
   char buf[128];
 
   fillRect(r, kPanel);
@@ -988,9 +1095,9 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     std::snprintf(buf, sizeof(buf), "%+.1f%%", (rate - 1.0) * 100.0);
     drawText(buf, x + w, y + 8, 2, std::fabs(rate - 1.0) < 0.0005 ? kTextDim : kText, 2);
 
-    drawText(has ? track->title : std::string("NO TRACK LOADED"), x, y + 34, 2, has ? kText : kTextFaint, 0, w);
-    drawText(formatTime(d.positionSeconds()), x, y + 54, 2, acc);
-    drawText("/ " + formatTime(d.duration()), x + 88, y + 54, 2, kTextDim);
+    drawText(title, x, y + 34, 2, has ? kText : kTextFaint, 0, w);
+    drawText(formatTime(position), x, y + 54, 2, acc);
+    drawText("/ " + (duration > 0.0 ? formatTime(duration) : std::string("--:--")), x + 88, y + 54, 2, kTextDim);
     if (loopOn) drawText("LOOP 4", x + w, y + 54, 2, kYellow, 2, 120);
 
     const int discR = 42;
@@ -1007,33 +1114,38 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     SDL_Rect syncR{x + 218, ty, 78, th};
     SDL_Rect backR{x + 300, ty, 56, th};
     SDL_Rect fwdR{x + 360, ty, 56, th};
-    if (hit(cueR, has)) {
+    if (hit(cueR, has && !streaming)) {
       d.cue();
       pointer_.pressed = false;
     }
     if (hit(playR, has)) {
-      d.togglePlay();
-      playing = d.isPlaying();
+      if (streaming) {
+        const bool ok = playing ? audio_.pauseStream(idx) : audio_.playStream(idx);
+        if (!ok && !playing) setStatus(audio_.streamFailed(idx) ? "STREAM DECODE FAILED" :
+                                       (audio_.streamEnded(idx) ? "STREAM ENDED - RELOAD TRACK" : "STREAM BUFFERING"));
+      } else {
+        d.togglePlay();
+      }
       pointer_.pressed = false;
     }
-    if (hit(syncR, has)) {
+    if (hit(syncR, has && !streaming)) {
       syncDeck(idx);
       pointer_.pressed = false;
     }
-    if (hit(backR, has)) {
+    if (hit(backR, has && !streaming)) {
       d.nudgeSeek(-10.0);
       pointer_.pressed = false;
     }
-    if (hit(fwdR, has)) {
+    if (hit(fwdR, has && !streaming)) {
       d.nudgeSeek(10.0);
       pointer_.pressed = false;
     }
-    drawButton(cueR, "CUE", kCueBg, kCueFg, 2, has);
+    drawButton(cueR, "CUE", kCueBg, kCueFg, 2, has && !streaming);
     drawButton(playR, playing ? "PAUSE" : "PLAY", playing ? kGreen : kPlayBg,
                playing ? kOnGreen : kGreen, 2, has);
-    drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 2, has);
-    drawButton(backR, "-10s", kPanelHi, kText, 2, has);
-    drawButton(fwdR, "+10s", kPanelHi, kText, 2, has);
+    drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 2, has && !streaming);
+    drawButton(backR, "-10s", kPanelHi, kText, 2, has && !streaming);
+    drawButton(fwdR, "+10s", kPanelHi, kText, 2, has && !streaming);
 
     // Pitch slider
     drawText("PITCH", x, y + 232, 1, kTextDim);
@@ -1049,15 +1161,15 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     drawButton(zeroR, "0%", kPanelHi, kTextDim, 2, has);
 
     // Cue point
-    drawText(std::string("CUE ") + formatTime(d.cuePointSeconds()), x, y + 272, 2,
+    drawText(streaming ? "CUE DISABLED" : (std::string("CUE ") + formatTime(d.cuePointSeconds())), x, y + 272, 2,
              has ? kText : kTextFaint, 0, 280);
     SDL_Rect setCueR{x + 300, y + 262, 116, 34};
-    if (hit(setCueR, has)) {
+    if (hit(setCueR, has && !streaming)) {
       d.setCuePointHere();
       pointer_.pressed = false;
       setStatus(std::string("CUE ") + (idx == 0 ? "A" : "B") + " = " + formatTime(d.cuePointSeconds()));
     }
-    drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has);
+    drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has && !streaming);
 
     // BPM fix + loop
     SDL_Rect halfR{x, y + 316, 72, 30};
@@ -1071,14 +1183,14 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
       d.doubleBpm();
       pointer_.pressed = false;
     }
-    if (hit(loopR, has)) {
+    if (hit(loopR, has && !streaming)) {
       d.toggleLoop4();
       loopOn = d.loopEnabled();
       pointer_.pressed = false;
     }
     drawButton(halfR, "HALF", kPanelHi, kText, 2, has && bpmKnown);
     drawButton(dblR, "DOUBLE", kPanelHi, kText, 2, has && bpmKnown);
-    drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has);
+    drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has && !streaming);
     return;
   }
 
@@ -1090,9 +1202,9 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   std::snprintf(buf, sizeof(buf), "%+.1f%%", (rate - 1.0) * 100.0);
   drawText(buf, x + w, y + 10, 3, std::fabs(rate - 1.0) < 0.0005 ? kTextDim : kText, 2);
 
-  drawText(has ? track->title : std::string("NO TRACK LOADED"), x, y + 44, 3, has ? kText : kTextFaint, 0, w);
-  drawText(formatTime(d.positionSeconds()), x, y + 74, 2, acc);
-  drawText("/ " + formatTime(d.duration()), x + 88, y + 74, 2, kTextDim);
+  drawText(title, x, y + 44, 3, has ? kText : kTextFaint, 0, w);
+  drawText(formatTime(position), x, y + 74, 2, acc);
+  drawText("/ " + (duration > 0.0 ? formatTime(duration) : std::string("--:--")), x + 88, y + 74, 2, kTextDim);
   if (loopOn) drawText("LOOP 4", x + w, y + 74, 2, kYellow, 2, 120);
 
   const int discR = 87;
@@ -1107,23 +1219,27 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   SDL_Rect cueR{x, ty, 150, th};
   SDL_Rect playR{x + 164, ty, 250, th};
   SDL_Rect syncR{x + 428, ty, 170, th};
-  if (hit(cueR, has)) {
+  if (hit(cueR, has && !streaming)) {
     d.cue();
     pointer_.pressed = false;
   }
   if (hit(playR, has)) {
-    d.togglePlay();
-    playing = d.isPlaying();
+    if (streaming) {
+      const bool ok = playing ? audio_.pauseStream(idx) : audio_.playStream(idx);
+      if (!ok && !playing) setStatus(audio_.streamFailed(idx) ? "STREAM DECODE FAILED" : "STREAM BUFFERING");
+    } else {
+      d.togglePlay();
+    }
     pointer_.pressed = false;
   }
-  if (hit(syncR, has)) {
+  if (hit(syncR, has && !streaming)) {
     syncDeck(idx);
     pointer_.pressed = false;
   }
-  drawButton(cueR, "CUE", kCueBg, kCueFg, 3, has);
+  drawButton(cueR, "CUE", kCueBg, kCueFg, 3, has && !streaming);
   drawButton(playR, playing ? "PAUSE" : "PLAY", playing ? kGreen : kPlayBg,
              playing ? kOnGreen : kGreen, 3, has);
-  drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 3, has);
+  drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 3, has && !streaming);
 
   const int sy = y + 370;
   const int sh = 46;
@@ -1131,28 +1247,28 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   SDL_Rect fwdR{x + 144, sy, 136, sh};
   SDL_Rect setCueR{x + 288, sy, 160, sh};
   SDL_Rect loopR{x + 456, sy, 142, sh};
-  if (hit(backR, has)) {
+  if (hit(backR, has && !streaming)) {
     d.nudgeSeek(-10.0);
     pointer_.pressed = false;
   }
-  if (hit(fwdR, has)) {
+  if (hit(fwdR, has && !streaming)) {
     d.nudgeSeek(10.0);
     pointer_.pressed = false;
   }
-  if (hit(setCueR, has)) {
+  if (hit(setCueR, has && !streaming)) {
     d.setCuePointHere();
     pointer_.pressed = false;
     setStatus(std::string("CUE ") + (idx == 0 ? "A" : "B") + " = " + formatTime(d.cuePointSeconds()));
   }
-  if (hit(loopR, has)) {
+  if (hit(loopR, has && !streaming)) {
     d.toggleLoop4();
     loopOn = d.loopEnabled();
     pointer_.pressed = false;
   }
-  drawButton(backR, "-10s", kPanelHi, kText, 2, has);
-  drawButton(fwdR, "+10s", kPanelHi, kText, 2, has);
-  drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has);
-  drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has);
+  drawButton(backR, "-10s", kPanelHi, kText, 2, has && !streaming);
+  drawButton(fwdR, "+10s", kPanelHi, kText, 2, has && !streaming);
+  drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has && !streaming);
+  drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has && !streaming);
 
   drawText("PITCH", x, y + 442, 2, kTextDim);
   SDL_Rect pr{x + 88, y + 428, 424, 44};

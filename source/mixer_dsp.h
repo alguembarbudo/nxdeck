@@ -90,10 +90,17 @@ inline void crossfaderGains(float xfade, float& gainA, float& gainB) {
 }
 
 inline float softClip(float x) {
-  // Fast soft limiter: transparent for small signals, approaches +/-1.
-  if (x > 1.5f) return 1.0f;
-  if (x < -1.5f) return -1.0f;
-  return x - (x * x * x) / 6.75f;
+  // Symmetric, bounded soft knee. Keep the normal operating range linear;
+  // transition smoothly to unity at |x| == 1.25.
+  constexpr float kLinearLimit = 0.75f;
+  constexpr float kKneeWidth = 0.5f;
+  const float magnitude = std::fabs(x);
+  if (magnitude <= kLinearLimit) return x;
+  if (magnitude >= kLinearLimit + kKneeWidth) return x < 0.0f ? -1.0f : 1.0f;
+
+  const float u = magnitude - kLinearLimit;
+  const float limited = kLinearLimit + u - (u * u) / (2.0f * kKneeWidth);
+  return x < 0.0f ? -limited : limited;
 }
 
 }  // namespace nx
