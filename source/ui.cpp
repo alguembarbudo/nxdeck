@@ -164,6 +164,8 @@ bool App::init() {
   reloadLibrary();
   logMsg("%s", audio_.status().c_str());
   lastTicks_ = SDL_GetTicks64();
+  bootScreen_ = BootScreen::Splash;
+  bootScreenStarted_ = lastTicks_;
   return true;
 }
 
@@ -201,6 +203,7 @@ void App::run() {
     lastTicks_ = frameStart;
 
     pollPlatform();
+    updateBootScreen();
     if (quit_) break;
     // NOTE: no appletMainLoop() here. SDL2's Switch video driver already calls it
     // inside SWITCH_PumpEvents (during SDL_PollEvent) and pushes SDL_QUIT when the
@@ -253,6 +256,10 @@ void App::pollPlatform() {
         break;
       case SDL_KEYDOWN:
         if (!ev.key.repeat) {
+          if (bootScreen_ == BootScreen::Start &&
+              (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE)) {
+            bootConfirmPressed_ = true;
+          }
           if (ev.key.keysym.sym == SDLK_ESCAPE) quit_ = true;
 #ifndef __SWITCH__
           if (ev.key.keysym.sym == SDLK_F1) {
@@ -320,6 +327,7 @@ void App::moveSelection(int delta) {
 }
 
 void App::processController() {
+  if (bootScreen_ != BootScreen::Mixer) return;
 #ifdef __SWITCH__
   const float dead = 0.22f;
   auto applyDeadzone = [dead](float v) {
@@ -899,10 +907,116 @@ void App::drawPlatter(int idx, int cx, int cy, int radius) {
 }
 
 // ---------------------------------------------------------------------------
-// Screens
+// Boot presentation
 // ---------------------------------------------------------------------------
 
+void App::updateBootScreen() {
+  const Uint64 now = SDL_GetTicks64();
+  const Uint64 elapsed = now - bootScreenStarted_;
+  if (bootScreen_ == BootScreen::Splash && elapsed >= 2600) {
+    bootScreen_ = BootScreen::Start;
+    bootScreenStarted_ = now;
+    bootConfirmPressed_ = false;
+    pointer_.pressed = false;
+    return;
+  }
+  if (bootScreen_ == BootScreen::Start) {
+    bool confirm = bootConfirmPressed_ || pointer_.pressed;
+#ifdef __SWITCH__
+    confirm = confirm || (padDown_ & HidNpadButton_A) != 0;
+#endif
+    if (confirm) {
+      bootScreen_ = BootScreen::Entering;
+      bootScreenStarted_ = now;
+      bootConfirmPressed_ = false;
+      pointer_.pressed = false;
+    }
+    return;
+  }
+  if (bootScreen_ == BootScreen::Entering && elapsed >= 520) {
+    bootScreen_ = BootScreen::Mixer;
+    bootScreenStarted_ = now;
+    setStatus("WELCOME TO NXDECK");
+  }
+}
+
+void App::drawBootScreen() {
+  const Uint64 now = SDL_GetTicks64();
+  const float elapsed = static_cast<float>(now - bootScreenStarted_) / 1000.0f;
+  const auto fade = [](float t, float duration) {
+    return static_cast<Uint8>(std::lround(255.0f * clampf(t / duration, 0.0f, 1.0f)));
+  };
+  Uint8 alpha = 255;
+  if (bootScreen_ == BootScreen::Splash) {
+    if (elapsed < 0.60f) alpha = fade(elapsed, 0.60f);
+    else if (elapsed > 2.00f) alpha = fade(2.60f - elapsed, 0.60f);
+  } else if (bootScreen_ == BootScreen::Start) {
+    alpha = fade(elapsed, 0.65f);
+  } else if (bootScreen_ == BootScreen::Entering) {
+    alpha = fade(0.52f - elapsed, 0.52f);
+  }
+
+  SDL_SetRenderDrawColor(renderer_, 7, 10, 18, 255);
+  SDL_RenderClear(renderer_);
+
+  // A custom dual-channel signal mark: two opposing decks orbit a shared
+  // waveform spine. Every primitive is drawn directly; no external assets.
+  const int cx = 640;
+  const int cy = bootScreen_ == BootScreen::Splash ? 286 : 248;
+  const SDL_Color cyan{34, 211, 238, alpha};
+  const SDL_Color amber{251, 146, 60, alpha};
+  const SDL_Color white{235, 242, 250, alpha};
+  const SDL_Color muted{119, 139, 164, alpha};
+  SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+
+  for (int i = 0; i < 48; ++i) {
+    const float phase = static_cast<float>(i) * 0.24f + elapsed * 0.7f;
+    const int h = 7 + static_cast<int>((0.5f + 0.5f * std::sin(phase)) * 30.0f);
+    const int x = 410 + i * 10;
+    const SDL_Color c = i < 24 ? cyan : amber;
+    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, static_cast<Uint8>(alpha * 0.72f));
+    SDL_Rect bar{x, cy - h, 3, h * 2};
+    SDL_RenderFillRect(renderer_, &bar);
+  }
+
+  SDL_SetRenderDrawColor(renderer_, cyan.r, cyan.g, cyan.b, alpha);
+  SDL_RenderDrawLine(renderer_, 390, cy, 890, cy);
+  SDL_SetRenderDrawColor(renderer_, amber.r, amber.g, amber.b, alpha);
+  SDL_RenderDrawLine(renderer_, 390, cy + 4, 890, cy + 4);
+
+  if (bootScreen_ == BootScreen::Splash) {
+    drawText("NXDECK", 640, 370, 8, white, 1);
+    drawText("DUAL DECK AUDIO WORKSTATION", 640, 454, 2, muted, 1);
+    drawText("DESIGNED FOR THE SWITCH", 640, 494, 1, muted, 1);
+  } else {
+    // Framed start screen with restrained technical ornament and a live pulse.
+    SDL_Rect frame{116, 78, 1048, 564};
+    SDL_SetRenderDrawColor(renderer_, cyan.r, cyan.g, cyan.b, static_cast<Uint8>(alpha * 0.50f));
+    SDL_RenderDrawRect(renderer_, &frame);
+    SDL_Rect inner{128, 90, 1024, 540};
+    SDL_SetRenderDrawColor(renderer_, amber.r, amber.g, amber.b, static_cast<Uint8>(alpha * 0.25f));
+    SDL_RenderDrawRect(renderer_, &inner);
+
+    drawText("NXDECK", 640, 340, 8, white, 1);
+    drawText("TWO DECKS. ONE MIX.", 640, 420, 3, cyan, 1);
+    drawText("LOCAL LIBRARY  /  INCREMENTAL STREAMING  /  REAL-TIME MIXING", 640, 476, 1, muted, 1);
+    const Uint8 promptAlpha = static_cast<Uint8>(alpha * (0.72f + 0.28f * std::sin(elapsed * 4.0f)));
+    drawText("PRESS A TO START", 640, 560, 2, SDL_Color{251, 146, 60, promptAlpha}, 1);
+    drawText("AUDIO IS YOURS TO SHAPE", 640, 598, 1, muted, 1);
+  }
+
+  // Fade the complete composition, including its typography, to black.
+  if (alpha < 255) fillRect({0, 0, kScreenW, kScreenH}, SDL_Color{0, 0, 0, static_cast<Uint8>(255 - alpha)});
+  SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+}
+
 void App::draw() {
+  if (bootScreen_ != BootScreen::Mixer) {
+    acceptInput_ = bootScreen_ == BootScreen::Start;
+    drawBootScreen();
+    acceptInput_ = true;
+    return;
+  }
   SDL_SetRenderDrawColor(renderer_, kBg.r, kBg.g, kBg.b, kBg.a);
   SDL_RenderClear(renderer_);
 
