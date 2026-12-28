@@ -44,6 +44,7 @@ class AudioEngine {
   bool unloadStream(int deckIndex);
   void reapStreamSessions();
   std::size_t streamBufferedFrames(int deckIndex) const noexcept;
+  bool streamReady(int deckIndex) const noexcept;
   bool streamSelected(int deckIndex) const noexcept;
 
   void setCrossfader(float x) { xfade_.store(clampf(x, -1.0f, 1.0f)); }
