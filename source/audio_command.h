@@ -25,6 +25,10 @@ enum class AudioCommandType : std::uint8_t {
   SetEq,
 };
 
+// LoadSession.flags bit 0 requests playback immediately after the callback
+// swaps to the prebuffered replacement session.
+inline constexpr std::uint8_t kAudioCommandFlagStartPlaying = 1u << 0;
+
 struct AudioCommand {
   std::uint64_t generation = 0;
   std::uint64_t frame = 0;

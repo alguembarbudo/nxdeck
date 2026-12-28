@@ -6,6 +6,8 @@ Status: decoder frame-offset primitive implemented; deck seek, cue and loop are 
 
 The current STREAM path is a bounded single-producer/single-consumer PCM ring. The decoder worker owns FFmpeg and writes the ring; the SDL audio callback owns the renderer and reads it. The callback must not call FFmpeg, join a worker, allocate, take a control mutex, or release a session owner. Resetting a live ring from the consumer side is invalid because it races the worker's producer index.
 
+A LoadSession replacement now carries the absolute 48 kHz source frame in command.frame and the desired playing state in kAudioCommandFlagStartPlaying. The callback applies both at the same boundary where it switches registry slots. Renderer position telemetry is absolute (baseFrame + frames rendered after replacement), so a future seek does not make the playhead jump back to zero. This is the callback-side primitive only; the control side must still stage and prebuffer the replacement before enqueueing the command.
+
 ## Seek and cue: replacement session, not ring rewind
 
 1. UI/control thread stores the target frame and current playing state in a request object owned by the control side.
