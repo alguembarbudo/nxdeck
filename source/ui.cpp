@@ -533,6 +533,13 @@ void App::startNextLoad() {
   PendingLoad request = std::move(pendingLoads_.front());
   pendingLoads_.erase(pendingLoads_.begin());
 
+  if (!streamingMode_ && audio_.streamSelected(request.deckIndex)) {
+    if (!audio_.unloadStream(request.deckIndex)) {
+      setStatus("STREAM SWITCH BUSY: TRY AGAIN");
+      return;
+    }
+  }
+
   if (streamingMode_) {
     pointer_.pressed = false;
     listDragging_ = false;
@@ -961,7 +968,7 @@ void App::drawTopBar() {
     } else if (hasStatus) {
       drawText(statusMsg_, 1264, 14, 2, kYellow, 2, 700);
     } else {
-      drawText("A:LOAD A X:LOAD B L/R:PLAY ZL/ZR:CUE Y:SYNC B:LOOP -:DECK DPAD:SCRATCH +:EXIT", 1264, 18, 1,
+      drawText("A:LOAD A X:LOAD B L/R:PLAY ZL/ZR:CUE Y:SYNC B:LOOP L+R:STREAM MODE -:DECK +:EXIT", 1264, 18, 1,
                kTextFaint, 2, 700);
     }
   }
