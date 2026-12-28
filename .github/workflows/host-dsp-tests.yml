@@ -28,7 +28,7 @@ jobs:
           mkdir -p build/host-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
             -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
-            source/track_stream.cpp source/track_session.cpp tests/track_stream_test.cpp \
+            source/track_stream.cpp source/track_session.cpp source/util.cpp tests/track_stream_test.cpp \
             -o build/host-tests/track_session_test \
             $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
       - name: Decode synthetic WAV through bounded PCM session
@@ -37,7 +37,7 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
             -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
-            source/track_stream.cpp source/track_session.cpp tests/stream_deck_renderer_test.cpp \
+            source/track_stream.cpp source/track_session.cpp source/util.cpp tests/stream_deck_renderer_test.cpp \
             -o build/host-tests/stream_deck_renderer_test \
             $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
       - name: Validate streamed deck mixing and lifetime
@@ -76,6 +76,7 @@ jobs:
           export DEVKITA64="$DEVKITPRO/devkitA64"
           export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
           export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          mkdir -p build
           make -n
       - name: Build Switch NRO
         run: |
