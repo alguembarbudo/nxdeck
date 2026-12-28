@@ -76,6 +76,7 @@ void testIncrementalDecodeAndBackpressure() {
   nx::TrackSession session;
   assert(session.start(kWavePath, 21));
   assert(session.generation() == 21);
+  assert(session.title() == "nxdeck_track_stream_test");
 
   std::uint32_t received = 0;
   bool samplesMatch = true;
@@ -110,6 +111,7 @@ void testIncrementalDecodeAndBackpressure() {
   assert(samplesMatch);
   assert(result.title == "nxdeck_track_stream_test");
   assert(result.durationSeconds > 3.3 && result.durationSeconds < 3.4);
+  assert(session.durationSeconds() > 3.3 && session.durationSeconds() < 3.4);
   assert(session.pcm().finished());
 }
 
