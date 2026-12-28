@@ -1,0 +1,41 @@
+# Incremental Stream Transport
+
+Status: design contract for Issue #5. This document does not claim seek, cue or loop are implemented.
+
+## Constraints
+
+The current STREAM path is a bounded single-producer/single-consumer PCM ring. The decoder worker owns FFmpeg and writes the ring; the SDL audio callback owns the renderer and reads it. The callback must not call FFmpeg, join a worker, allocate, take a control mutex, or release a session owner. Resetting a live ring from the consumer side is invalid because it races the worker's producer index.
+
+## Seek and cue: replacement session, not ring rewind
+
+1. UI/control thread stores the target frame and current playing state in a request object owned by the control side.
+2. It starts a new TrackSession with a fresh generation and decoder start-frame request. Until the new session reaches the prebuffer threshold (or clean EOF for a short track), the old session remains active.
+3. A fixed-size ReplaceSession command identifies the new registry slot/generation and target transport state.
+4. At a callback boundary, renderer switches to the new session, resets only its own resampler/filter/carry state, and acknowledges retirement of the previous session.
+5. The main/UI thread reaps the old owner after acknowledgement. Stale generation commands are discarded.
+6. For a stopped deck, replacement stays paused. For a playing deck, switch at a buffer boundary with a short bounded fade to reduce clicks; callback work remains fixed and bounded.
+
+The decoder's seek precision must be defined in output PCM frames. Container timestamp seek can land before the target due to codec preroll; worker-side decoded-frame trimming must align the first published PCM frame to the requested 48 kHz output frame. Tests compare the output against a reference decode slice.
+
+## Cue
+
+Cue is a stored output-frame offset per deck, control-thread/UI-owned. SET CUE updates the stored offset from atomic renderer playhead telemetry. Pressing CUE submits a replacement-session request at that frame. It is not a request to mutate the active ring.
+
+## Loop
+
+A loop is a start/end output-frame range. It cannot be implemented by resetting the SPSC ring from the callback or by waiting for the worker at loop end. The first implementation should use a worker-managed loop handoff: decode/prebuffer the loop start into a replacement session before the current session reaches loop end, then switch at a callback boundary. If prebuffer misses, fail open by continuing playback and surface a loop-missed status rather than blocking or emitting a callback stall. A later implementation may use a second bounded ring for seamless overlap, but memory and worker scheduling must be measured.
+
+## Host acceptance before Switch test
+
+- Seek to 0, middle, near EOF and arbitrary frame offsets; compare against a reference PCM decode.
+- Cue set/replay while playing and paused.
+- Loop at short and long ranges; loop end with prebuffer ready and deliberately starved.
+- Replace/unload while decoder is blocked on full ring.
+- Stale generation rejection, EOF and failure transitions.
+- Two decks transport concurrently; randomized play/pause/seek/replace stress.
+- Callback instrumentation confirms no allocation, blocking call, lock or owner destruction.
+- Track bounded memory and worker CPU for long files.
+
+## UI contract
+
+STREAM exposes SET CUE, CUE, -10s/+10s and LOOP 4 once the transport API is integrated. Until then these controls remain disabled and the legacy LOCAL controls are unaffected.
