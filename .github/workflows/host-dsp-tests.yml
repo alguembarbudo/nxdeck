@@ -23,13 +23,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y g++ pkg-config libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev libavutil-dev
-      - name: Build incremental decoder integration test
+      - name: Build TrackSession integration test
         run: |
           mkdir -p build/host-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
             -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
-            source/track_stream.cpp tests/track_stream_test.cpp \
-            -o build/host-tests/track_stream_test \
+            source/track_stream.cpp source/track_session.cpp tests/track_stream_test.cpp \
+            -o build/host-tests/track_session_test \
             $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
-      - name: Decode synthetic WAV through bounded PCM ring
-        run: build/host-tests/track_stream_test
+      - name: Decode synthetic WAV through bounded PCM session
+        run: build/host-tests/track_session_test
