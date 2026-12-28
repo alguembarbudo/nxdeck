@@ -78,6 +78,8 @@ class AudioEngine {
   std::array<std::array<std::unique_ptr<TrackSession>, kStreamSessionCapacity>, 2> streamOwners_{};
   std::uint64_t nextStreamGeneration_[2] = {1, 1};
   std::uint64_t requestedStreamGeneration_[2] = {0, 0};
+  std::string streamTitles_[2];
+  double streamDurations_[2] = {0.0, 0.0};
   std::atomic<bool> streamRequested_[2] = {false, false};
 
   std::atomic<float> xfade_{0.0f};
