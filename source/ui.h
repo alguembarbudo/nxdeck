@@ -75,6 +75,9 @@ class App {
   void drawPlatter(int idx, int cx, int cy, int radius);
 
   // --- Screens ---
+  enum class BootScreen : std::uint8_t { Splash, Start, Entering, Mixer };
+  void updateBootScreen();
+  void drawBootScreen();
   void draw();
   void drawTopBar();
   void drawDeckPanel(int idx, const SDL_Rect& r, bool handheld);
@@ -104,6 +107,9 @@ class App {
   int activeDeck_ = 0;
   bool quit_ = false;
   bool acceptInput_ = true;
+  BootScreen bootScreen_ = BootScreen::Splash;
+  Uint64 bootScreenStarted_ = 0;
+  bool bootConfirmPressed_ = false;
 
   Pointer pointer_;
   float mouseX_ = 0.0f, mouseY_ = 0.0f;
