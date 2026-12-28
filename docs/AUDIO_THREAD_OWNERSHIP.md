@@ -30,27 +30,32 @@ The UI reads telemetry through atomics or a small snapshot published by the call
 
 ### UI-to-audio command channel
 
-Use one bounded SPSC queue per deck. The UI thread is its only producer; the SDL callback is its only consumer. Commands are fixed-size, trivially copyable values and include:
-- LoadGeneration(generation, raw PCM stream handle)
-- UnloadGeneration(generation)
-- Play / Pause / Stop / Cue
-- Seek(frame, generation)
-- SetLoop(startFrame, endFrame, enabled, generation)
-- SetScratchTarget(frame, enabled)
-- SetRate / SetVolume / SetEQ
+Use one bounded SPSC queue per deck. The UI thread is its only producer; the SDL callback is its only consumer. Commands are fixed-size, trivially copyable values. The first protocol implementation now lives in `source/audio_command.h`:
+
+- `LoadSession(generation, sessionSlot)`
+- `UnloadSession(generation)`
+- `Play / Pause / Stop / Cue`
+- `Seek(frame, generation)`
+- `SetLoop(startFrame, endFrame, enabled, generation)`
+- `SetScratchTarget(frame, enabled)`
+- `SetRate / SetVolume / SetEq`
+
+The command carries only scalar values and a registry slot index: no string, STL container, owning pointer or `shared_ptr` crosses into the callback. `DeckCommandQueue` aliases the existing SPSC ring, with one instance per deck. Generation-scoped commands can be rejected when they target a stale active generation.
 
 Queue writes must be non-blocking. Coalesce high-frequency controls such as rate, volume, EQ and scratch target into atomic latest-value mailboxes, rather than allowing slider motion to fill the command queue. Discrete transport changes remain ordered commands. If the queue is full, the UI retains/retries the discrete command; the audio callback never waits.
 
+Important: this protocol is currently a tested building block, not yet connected to `Deck` or `AudioEngine`. The current mutex/shared_ptr playback path remains active until the complete handoff and reclamation protocol is implemented.
+
 ### Track lifetime and generation handoff
 
-Do not put `shared_ptr` in the callback. A raw pointer is safe only while an off-audio owner guarantees lifetime.
+Do not put `shared_ptr` in the callback. A session slot is a stable index into an engine-owned registry. The registry owner must keep the session alive until the callback has acknowledged that it no longer reads that slot.
 
 For the first incremental-decoder implementation:
 1. The UI/loader creates a TrackSession on a non-audio thread. It owns FFmpeg contexts, file/network source, decoder worker, metadata and the PCM ring.
 2. A stable TrackSession handle is registered in an engine-owned fixed slot before the Load command is submitted.
-3. The callback switches its raw pointer only when it consumes LoadGeneration and records the active generation.
+3. The callback resolves the slot only when it consumes LoadSession and records the active generation.
 4. On replacement/unload, the UI marks the old session retired and submits a generation change. It does not destroy the old session.
-5. The callback acknowledges the generation after it has stopped reading the old ring/pointer.
+5. The callback acknowledges the generation after it has stopped reading the old ring/session.
 6. A non-audio reaper observes the acknowledgement and joins/stops the decoder worker, closes FFmpeg/file/network resources and frees the session.
 7. Stale decoder output is tagged with its generation and discarded by the worker/session boundary. The callback never follows stale data.
 
@@ -88,7 +93,7 @@ All atomics used by the callback must be verified lock-free for the Switch targe
 
 ## Migration sequence
 
-1. Add command types, telemetry snapshots and tests without changing the active playback path.
+1. [x] Add fixed-size command types, a per-deck SPSC queue alias, generation filtering and host tests. This step does not change active playback.
 2. Implement TrackSession with incremental local-file FFmpeg decoding into an SPSC ring; test it independently of SDL.
 3. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
 4. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
