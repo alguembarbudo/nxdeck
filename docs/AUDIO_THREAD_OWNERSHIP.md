@@ -1,6 +1,6 @@
 # Audio-thread ownership and safe track replacement
 
-This document specifies the next Deck refactor. A ring buffer or decoder by itself does not make the current callback real-time safe.
+This document specifies the staged Deck refactor. The completed pieces are deliberately separate from the active playback path: they are not evidence that the current callback is already real-time safe.
 
 ## Current callback hazards
 
@@ -44,22 +44,17 @@ The command carries only scalar values and a registry slot index: no string, STL
 
 Queue writes must be non-blocking. Coalesce high-frequency controls such as rate, volume, EQ and scratch target into atomic latest-value mailboxes, rather than allowing slider motion to fill the command queue. Discrete transport changes remain ordered commands. If the queue is full, the UI retains/retries the discrete command; the audio callback never waits.
 
-Important: this protocol is currently a tested building block, not yet connected to `Deck` or `AudioEngine`. The current mutex/shared_ptr playback path remains active until the complete handoff and reclamation protocol is implemented.
+Important: this protocol is currently a tested building block, not yet connected to `Deck` or `AudioEngine`. The current mutex/shared_ptr playback path remains active until the complete handoff and reclamation protocol is integrated.
 
 ### Track lifetime and generation handoff
 
-Do not put `shared_ptr` in the callback. A session slot is a stable index into an engine-owned registry. The registry owner must keep the session alive until the callback has acknowledged that it no longer reads that slot.
+The lifetime protocol is built from three separate pieces:
 
-The required TrackSession design:
-1. The UI/loader creates a TrackSession on a non-audio thread. It owns FFmpeg contexts, file/network source, decoder worker, metadata and the PCM ring.
-2. A stable TrackSession handle is registered in an engine-owned fixed slot before the Load command is submitted.
-3. The callback resolves the slot only when it consumes LoadSession and records the active generation.
-4. On replacement/unload, the UI marks the old session retired and submits a generation change. It does not destroy the old session.
-5. The callback acknowledges the generation after it has stopped reading the old ring/session.
-6. A non-audio reaper observes the acknowledgement and joins/stops the decoder worker, closes FFmpeg/file/network resources and frees the session.
-7. Stale decoder output is tagged with its generation and discarded by the worker/session boundary. The callback never follows stale data.
+1. `TrackSession` owns one incremental decoder worker, its cancellation flag, result metadata and bounded PCM ring. It uses SDL's thread API; `start()`, `requestCancel()`, `wait()` and destruction are control/reaper-thread operations only.
+2. `AudioSessionRegistry` is a fixed-capacity table. The control thread publishes a stable slot before queuing LoadSession. After consuming the command, the audio thread resolves the pointer through the registry. It does not receive an owning pointer in the command itself.
+3. When playback stops dereferencing an old session, the audio thread acknowledges that slot. Only after an acquire-load sees the acknowledgement may the control/reaper thread reclaim the pointer, join the worker and delete the session. A slot cannot be reused before this point, and its generation is checked to reject stale commands.
 
-The reaper must not infer safety from a shared_ptr count read in the callback. A single explicit audio-thread acknowledgement is the ownership boundary.
+The registry deliberately returns reclaimed pointers to its caller; it does not run destructors itself. This keeps all joining, FFmpeg cleanup and large memory release off the callback. These pieces are currently tested independently and are not yet wired into `Deck` or `AudioEngine`.
 
 ### PCM ring and incremental FFmpeg decoder
 
@@ -70,12 +65,11 @@ The PCM transfer layer lives in `source/pcm_stream_buffer.h` as `PcmStreamBuffer
 - Decoder-worker `write()` is bounded and may accept only a partial block when full. Waiting/retry belongs only on the worker, never in the audio callback.
 - Audio-thread `pull()` always fills the requested span. If PCM is missing before EOF, it writes silence and increments a lock-free 32-bit underrun counter.
 - Decoder calls `finish()` only after publishing all final frames. A short final pull after EOF is silence, not an underrun; EOF is reported once the ring drains.
-- `source/track_stream.cpp` now contains `decodeFileToPcmStream()`: it reuses FFmpeg's local-file custom AVIO approach, decodes and resamples incrementally, and publishes small converted blocks directly to the ring.
-- If the ring fills, only the decoder worker waits/retries; cancellation is checked during file reads and while applying back-pressure. On exit it publishes EOF after the last accepted PCM frames.
-- Host tests cover full/empty, wraparound, stereo ordering, silence fill, EOF and a 300000-frame producer/consumer run.
-- A second CI job compiles the real FFmpeg decoder against SDL2/FFmpeg development libraries and decodes a generated 160000-frame WAV (longer than the default ring), checking every output sample and exact frame count.
+- `source/track_stream.cpp` contains `decodeFileToPcmStream()`: it uses FFmpeg custom AVIO for local files, decodes/resamples incrementally and publishes converted blocks directly to the ring.
+- If the ring fills, only the decoder worker waits/retries; cancellation is checked during file reads and while applying back-pressure. On exit the decoder publishes EOF after the last accepted PCM frames.
+- The TrackSession integration test creates a synthetic 160000-frame WAV (larger than the default ring), validates every stereo sample and forces back-pressure. A second scenario fills the ring without a consumer, cancels the blocked worker and verifies that it joins and the remaining PCM can be drained.
 
-The decoder function is worker-side plumbing only. It is not yet wrapped in a TrackSession, called by the UI, or read by the active Deck callback. Each stream object is single-use for one generation; do not reset its ring concurrently. A seek/replacement creates a new session/generation and follows the acknowledgement path above.
+The decoder and TrackSession are worker-side plumbing only. They are not yet called by the UI or read by the active Deck callback. Each stream is single-use for one generation; do not reset its ring concurrently. A seek/replacement creates a new session/generation and follows the acknowledgement path above.
 
 ## Callback budget
 
@@ -99,14 +93,15 @@ All atomics used by the callback must be verified lock-free for the Switch targe
 
 ## Migration sequence
 
-1. [x] Add fixed-size command types, a per-deck SPSC queue alias, generation filtering and host tests. This step does not change active playback.
+1. [x] Add fixed-size command types, a per-deck SPSC queue alias, generation filtering and host tests.
 2. [x] Add bounded stereo PCM stream buffer, silence-on-underrun behavior, EOF publication and host concurrency tests.
-3. [x] Add worker-side incremental local-file FFmpeg decode into the PCM ring and a host integration test that forces ring back-pressure. Still not called by the application.
-4. Implement TrackSession start/cancel/join, metadata handoff and explicit worker ownership.
-5. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
-6. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
-7. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
-8. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
+3. [x] Add worker-side incremental local-file FFmpeg decode into the PCM ring and host integration tests that force back-pressure.
+4. [x] Add TrackSession start/cancel/join lifecycle and cancellation-under-full-ring tests.
+5. [x] Add fixed-capacity session registry with slot-generation validation and explicit audio-thread retirement acknowledgement.
+6. Integrate the command queues, TrackSession and registry into AudioEngine/Deck while retaining whole-track playback as a fallback.
+7. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
+8. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
+9. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
 
 ## Required tests before removing the fallback
 
