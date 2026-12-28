@@ -22,6 +22,7 @@ struct StreamDecodeResult {
 // when the ring is full. The audio callback only calls PcmStreamBuffer::pull().
 StreamDecodeResult decodeFileToPcmStream(const std::string& path,
                                          PcmStreamBuffer<>& output,
-                                         const std::atomic<std::uint32_t>* cancel = nullptr);
+                                         const std::atomic<std::uint32_t>* cancel = nullptr,
+                                         std::atomic<std::uint32_t>* durationMilliseconds = nullptr);
 
 }  // namespace nx
