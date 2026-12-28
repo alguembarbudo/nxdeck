@@ -77,6 +77,7 @@ class StreamDeckRenderer {
           break;
       }
     }
+    playingSnapshot_.store(playing_ ? 1u : 0u, std::memory_order_release);
   }
 
   // Adds streamed PCM to an already-zeroed mix buffer. rate and EQ targets are
@@ -118,6 +119,7 @@ class StreamDeckRenderer {
       }
       if (inputFrames == 0) {
         playing_ = false;
+        playingSnapshot_.store(0, std::memory_order_release);
         return;
       }
 
@@ -151,6 +153,10 @@ class StreamDeckRenderer {
       }
       phase_ = nextPosition - static_cast<double>(consumedFrames);
       done += count;
+      playedFrames_ += static_cast<double>(count) * rate;
+      const double positionMs = playedFrames_ * (1000.0 / static_cast<double>(kSampleRate));
+      positionMilliseconds_.store(static_cast<std::uint32_t>(
+          std::min<double>(positionMs, 4294967294.0)), std::memory_order_release);
 
       const bool eof = pulled.endOfStream || activeSession_->pcm().finished();
       if (eof) {
