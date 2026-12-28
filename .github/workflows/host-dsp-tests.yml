@@ -42,3 +42,13 @@ jobs:
             $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
       - name: Validate streamed deck mixing and lifetime
         run: build/host-tests/stream_deck_renderer_test
+      - name: Build AudioEngine streamed playback integration test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+            -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
+            source/audio_engine.cpp source/deck.cpp source/util.cpp \
+            source/track_stream.cpp source/track_session.cpp tests/audio_engine_stream_test.cpp \
+            -o build/host-tests/audio_engine_stream_test \
+            $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
+      - name: Render incremental file through AudioEngine callback entry
+        run: build/host-tests/audio_engine_stream_test
