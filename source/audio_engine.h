@@ -47,6 +47,7 @@ class AudioEngine {
   bool streamReady(int deckIndex) const noexcept;
   bool streamSelected(int deckIndex) const noexcept;
   bool streamPlaying(int deckIndex) const noexcept;
+  bool streamFailed(int deckIndex) const noexcept;
   std::string streamTitle(int deckIndex) const;
   double streamDurationSeconds(int deckIndex) const noexcept;
   double streamPositionSeconds(int deckIndex) const noexcept;
