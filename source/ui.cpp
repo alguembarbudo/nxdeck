@@ -359,7 +359,7 @@ void App::processController() {
       audio_.deck(padScratchDeck_).endScratch();
       padScratchDeck_ = -1;
     }
-    if (scratchHeld) {
+    if (scratchHeld && !audio_.streamSelected(activeDeck_)) {
       Deck& sd = audio_.deck(activeDeck_);
       if (sd.track()) {
         if (padScratchDeck_ != activeDeck_) {
@@ -410,12 +410,33 @@ void App::processController() {
   }
   if (k & HidNpadButton_Up) moveSelection(-1);
   if (k & HidNpadButton_Down) moveSelection(1);
-  if (k & HidNpadButton_L) a.togglePlay();
-  if (k & HidNpadButton_R) b.togglePlay();
-  if (k & HidNpadButton_ZL) a.cue();
-  if (k & HidNpadButton_ZR) b.cue();
+  auto togglePlayback = [this](int deckIndex) {
+    if (audio_.streamSelected(deckIndex)) {
+      if (audio_.streamPlaying(deckIndex)) {
+        audio_.pauseStream(deckIndex);
+      } else if (!audio_.playStream(deckIndex)) {
+        setStatus(audio_.streamFailed(deckIndex) ? "STREAM DECODE FAILED" : "STREAM BUFFERING");
+      }
+    } else {
+      audio_.deck(deckIndex).togglePlay();
+    }
+  };
+
+  if (k & HidNpadButton_L) togglePlayback(0);
+  if (k & HidNpadButton_R) togglePlayback(1);
+  if (k & HidNpadButton_ZL) {
+    if (audio_.streamSelected(0)) setStatus("CUE/SEEK NOT YET AVAILABLE IN STREAM MODE");
+    else a.cue();
+  }
+  if (k & HidNpadButton_ZR) {
+    if (audio_.streamSelected(1)) setStatus("CUE/SEEK NOT YET AVAILABLE IN STREAM MODE");
+    else b.cue();
+  }
   if (k & HidNpadButton_Y) syncDeck(activeDeck_);
-  if (k & HidNpadButton_B) act.toggleLoop4();
+  if (k & HidNpadButton_B) {
+    if (audio_.streamSelected(activeDeck_)) setStatus("LOOP NOT YET AVAILABLE IN STREAM MODE");
+    else act.toggleLoop4();
+  }
   if (k & HidNpadButton_Minus) activeDeck_ = other;
   if (handheld_ && (k & HidNpadButton_StickR)) {
     showLibrary_ = !showLibrary_;
@@ -591,6 +612,10 @@ void App::pollLoad() {
 }
 
 void App::syncDeck(int deckIndex) {
+  if (audio_.streamSelected(deckIndex) || audio_.streamSelected(1 - deckIndex)) {
+    setStatus("BPM SYNC NOT YET AVAILABLE IN STREAM MODE");
+    return;
+  }
   Deck& d = audio_.deck(deckIndex);
   Deck& o = audio_.deck(1 - deckIndex);
   const double mine = d.baseBpm();
@@ -770,6 +795,10 @@ void App::strokeCircle(int cx, int cy, int radius, SDL_Color c) {
 
 void App::handlePlatter(int idx, int cx, int cy, int radius) {
   Deck& d = audio_.deck(idx);
+  if (audio_.streamSelected(idx)) {
+    if (scratchDeck_ == idx) scratchDeck_ = -1;
+    return;
+  }
   const bool has = static_cast<bool>(d.track());
 
   if (scratchDeck_ == idx && (!pointer_.down || !acceptInput_)) {
