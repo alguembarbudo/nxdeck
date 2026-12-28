@@ -48,6 +48,7 @@ class StreamDeckRenderer {
         activeGeneration_ = command.generation;
         selected_ = true;
         playing_ = false;
+        endedSnapshot_.store(0, std::memory_order_release);
         resetStreamState(true);
 
         if (hadPrevious) {
@@ -60,6 +61,7 @@ class StreamDeckRenderer {
         if (!selected_ || command.generation != activeGeneration_) continue;
         retireActive(registry);
         selected_ = false;
+        endedSnapshot_.store(0, std::memory_order_release);
         continue;
       }
 
@@ -172,6 +174,7 @@ class StreamDeckRenderer {
   double positionSeconds() const noexcept {
     return static_cast<double>(positionMilliseconds_.load(std::memory_order_acquire)) / 1000.0;
   }
+  bool ended() const noexcept { return endedSnapshot_.load(std::memory_order_acquire) != 0; }
   bool hasSession() const noexcept { return activeSession_ != nullptr; }
   std::uint64_t activeGeneration() const noexcept { return activeGeneration_; }
 
@@ -238,6 +241,7 @@ class StreamDeckRenderer {
   double playedFrames_ = 0.0;
   std::atomic<std::uint32_t> positionMilliseconds_{0};
   std::atomic<std::uint32_t> playingSnapshot_{0};
+  std::atomic<std::uint32_t> endedSnapshot_{0};
 
   Biquad lowL_, lowR_, midL_, midR_, highL_, highR_;
   float smLow_ = 0.0f, smMid_ = 0.0f, smHigh_ = 0.0f;
