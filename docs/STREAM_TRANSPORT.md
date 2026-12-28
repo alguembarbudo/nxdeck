@@ -1,6 +1,6 @@
 # Incremental Stream Transport
 
-Status: design contract for Issue #5. This document does not claim seek, cue or loop are implemented.
+Status: decoder frame-offset primitive implemented; deck seek, cue and loop are not yet exposed. This document remains the design contract for Issue #5.
 
 ## Constraints
 
@@ -15,7 +15,7 @@ The current STREAM path is a bounded single-producer/single-consumer PCM ring. T
 5. The main/UI thread reaps the old owner after acknowledgement. Stale generation commands are discarded.
 6. For a stopped deck, replacement stays paused. For a playing deck, switch at a buffer boundary with a short bounded fade to reduce clicks; callback work remains fixed and bounded.
 
-The decoder's seek precision must be defined in output PCM frames. Container timestamp seek can land before the target due to codec preroll; worker-side decoded-frame trimming must align the first published PCM frame to the requested 48 kHz output frame. Tests compare the output against a reference decode slice.
+The decoder API now accepts a 48 kHz output-frame start offset on `TrackSession::start`. The worker decodes and discards output PCM before that offset, so the first frame published to the replacement ring is sample-exact even when a codec has timestamp/preroll quirks. This first implementation scans from the beginning; seek latency therefore grows with the target offset. A timestamp/index-based fast path is a later optimization and must preserve the same output-frame contract. Host coverage compares arbitrary-offset output against a reference slice of a synthetic WAV.
 
 ## Cue
 

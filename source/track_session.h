@@ -31,13 +31,14 @@ class TrackSession {
   TrackSession(const TrackSession&) = delete;
   TrackSession& operator=(const TrackSession&) = delete;
 
-  bool start(std::string path, std::uint64_t generation);
+  bool start(std::string path, std::uint64_t generation, std::uint64_t startFrame = 0);
   void requestCancel() noexcept;
   bool wait();  // Joins the worker. Never call from the audio callback.
 
   TrackSessionState state() const noexcept;
   bool workerDone() const noexcept;
   std::uint64_t generation() const noexcept { return generation_; }
+  std::uint64_t startFrame() const noexcept { return startFrame_; }
   const std::string& title() const noexcept { return title_; }
   double durationSeconds() const noexcept {
     return static_cast<double>(durationMilliseconds_.load(std::memory_order_acquire)) / 1000.0;
@@ -59,6 +60,7 @@ class TrackSession {
   SDL_Thread* worker_ = nullptr;
   std::string path_;
   std::uint64_t generation_ = 0;
+  std::uint64_t startFrame_ = 0;
   std::string title_;
   std::atomic<std::uint32_t> durationMilliseconds_{0};
   StreamDecodeResult result_;
