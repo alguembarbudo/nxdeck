@@ -1,4 +1,4 @@
-#include "track_stream.h"
+#include "track_session.h"
 
 #include <SDL.h>
 
@@ -63,18 +63,28 @@ bool createWaveFile() {
   return file.good();
 }
 
+void drainAfterCancellation(nx::TrackSession& session) {
+  std::array<nx::PcmFrame, 512> discard{};
+  while (!session.pcm().finished()) {
+    const auto pulled = session.pcm().pull(discard.data(), discard.size());
+    if (pulled.framesRead == 0) std::this_thread::yield();
+  }
+}
+
 void testIncrementalDecodeAndBackpressure() {
   assert(createWaveFile());
-  nx::PcmStreamBuffer<> stream;
+  nx::TrackSession session;
+  assert(session.start(kWavePath, 21));
+  assert(session.generation() == 21);
+
   std::uint32_t received = 0;
   bool samplesMatch = true;
   std::array<nx::PcmFrame, 512> block{};
 
-  // Start the consumer first so the decoder can fill the bounded ring and
-  // then experience real back-pressure once the default 2.73s queue is full.
+  // Consumer drains while the decoder publishes more than the ring can hold.
   std::thread consumer([&]() {
-    while (!stream.finished()) {
-      const nx::PcmPullResult pulled = stream.pull(block.data(), block.size());
+    while (!session.pcm().finished()) {
+      const nx::PcmPullResult pulled = session.pcm().pull(block.data(), block.size());
       for (std::size_t i = 0; i < pulled.framesRead; ++i) {
         if (received >= kFrameCount ||
             block[i].left != expectedLeft(received) ||
@@ -87,23 +97,44 @@ void testIncrementalDecodeAndBackpressure() {
     }
   });
 
-  nx::StreamDecodeResult decode;
-  std::thread decoder([&]() {
-    decode = nx::decodeFileToPcmStream(kWavePath, stream);
-  });
-
-  decoder.join();
+  const bool decoded = session.wait();
   consumer.join();
+  const nx::StreamDecodeResult& result = session.result();
   std::remove(kWavePath);
 
-  assert(decode.ok);
-  assert(!decode.cancelled);
-  assert(decode.error.empty());
-  assert(decode.framesDecoded == kFrameCount);
+  assert(decoded);
+  assert(session.state() == nx::TrackSessionState::Finished);
+  assert(result.ok && !result.cancelled && result.error.empty());
+  assert(result.framesDecoded == kFrameCount);
   assert(received == kFrameCount);
   assert(samplesMatch);
-  assert(decode.durationSeconds > 3.3 && decode.durationSeconds < 3.4);
-  assert(stream.finished());
+  assert(result.title == "nxdeck_track_stream_test");
+  assert(result.durationSeconds > 3.3 && result.durationSeconds < 3.4);
+  assert(session.pcm().finished());
+}
+
+void testCancelWhileRingIsFull() {
+  assert(createWaveFile());
+  nx::TrackSession session;
+  assert(session.start(kWavePath, 22));
+
+  // No consumer: wait until the bounded ring is full and the worker is forced
+  // to apply back-pressure, then cancel it. The worker must poll cancellation
+  // off the audio thread and the reaper-side join must complete cleanly.
+  for (int attempt = 0; attempt < 2000 &&
+       session.pcm().readableFrames() < session.pcm().capacityFrames(); ++attempt) {
+    assert(!session.workerDone());
+    SDL_Delay(1);
+  }
+  assert(session.pcm().readableFrames() == session.pcm().capacityFrames());
+
+  session.requestCancel();
+  assert(!session.wait());
+  assert(session.state() == nx::TrackSessionState::Cancelled);
+  assert(session.result().cancelled);
+  drainAfterCancellation(session);
+  assert(session.pcm().finished());
+  std::remove(kWavePath);
 }
 
 }  // namespace
@@ -111,7 +142,8 @@ void testIncrementalDecodeAndBackpressure() {
 int main() {
   assert(SDL_Init(0) == 0);
   testIncrementalDecodeAndBackpressure();
+  testCancelWhileRingIsFull();
   SDL_Quit();
-  std::puts("track_stream_test: incremental FFmpeg decode passed");
+  std::puts("track_session_test: decode, back-pressure and cancellation passed");
   return 0;
 }
