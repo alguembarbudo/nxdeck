@@ -108,9 +108,12 @@ bool AudioEngine::loadStream(int deckIndex, const std::string& path) {
   requestedStreamGeneration_[deckIndex] = generation;
   streamRequested_[deckIndex].store(true, std::memory_order_release);
 
-  // The stream renderer takes over at the next callback boundary. Stop the
-  // legacy deck now so it cannot continue playing underneath the handoff.
-  decks_[deckIndex].pause();
+  // Stop the legacy callback path at a buffer boundary, then release any
+  // whole-track PCM on this control thread. SDL_LockAudioDevice guarantees
+  // that a callback which was still rendering the old deck has returned.
+  if (device_ != 0) SDL_LockAudioDevice(device_);
+  decks_[deckIndex].unload();
+  if (device_ != 0) SDL_UnlockAudioDevice(device_);
   return true;
 }
 
@@ -188,6 +191,48 @@ bool AudioEngine::streamReady(int deckIndex) const noexcept {
 bool AudioEngine::streamSelected(int deckIndex) const noexcept {
   if (deckIndex < 0 || deckIndex > 1) return false;
   return streamRequested_[deckIndex].load(std::memory_order_acquire);
+}
+
+bool AudioEngine::streamPlaying(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1) return false;
+  return streamRenderer_[deckIndex].playing();
+}
+
+std::string AudioEngine::streamTitle(int deckIndex) const {
+  if (deckIndex < 0 || deckIndex > 1) return {};
+  const std::uint64_t generation = requestedStreamGeneration_[deckIndex];
+  if (generation == 0) return {};
+  for (const auto& owner : streamOwners_[deckIndex]) {
+    if (owner && owner->generation() == generation) return owner->title();
+  }
+  return {};
+}
+
+double AudioEngine::streamDurationSeconds(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1) return 0.0;
+  const std::uint64_t generation = requestedStreamGeneration_[deckIndex];
+  if (generation == 0) return 0.0;
+  for (const auto& owner : streamOwners_[deckIndex]) {
+    if (owner && owner->generation() == generation) return owner->durationSeconds();
+  }
+  return 0.0;
+}
+
+double AudioEngine::streamPositionSeconds(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1) return 0.0;
+  return streamRenderer_[deckIndex].positionSeconds();
+}
+
+bool AudioEngine::streamFailed(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1) return false;
+  const std::uint64_t generation = requestedStreamGeneration_[deckIndex];
+  if (generation == 0) return false;
+  for (const auto& owner : streamOwners_[deckIndex]) {
+    if (owner && owner->generation() == generation) {
+      return owner->workerDone() && !owner->result().ok && !owner->result().cancelled;
+    }
+  }
+  return false;
 }
 
 void AudioEngine::render(float* out, int totalFrames) {
