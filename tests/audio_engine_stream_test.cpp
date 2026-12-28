@@ -142,7 +142,7 @@ void testAudioEngineRendersIncrementalStream() {
   engine.deck(0).play();
   std::array<float, 16> legacyOutput{};
   engine.render(legacyOutput.data(), 8);
-  for (int i = 0; i < 7; ++i) {
+  for (int i = 0; i < 8; ++i) {
     assert(near(legacyOutput[static_cast<std::size_t>(i) * 2], 4000.0f / 32768.0f * 1.4f));
     assert(near(legacyOutput[static_cast<std::size_t>(i) * 2 + 1], -4000.0f / 32768.0f * 1.4f));
   }
