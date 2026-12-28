@@ -63,13 +63,20 @@ jobs:
         run: |
           test -n "$DEVKITPRO"
           export DEVKITA64="$DEVKITPRO/devkitA64"
-          export PATH="$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
+          export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          PKG_CONFIG="$PORTLIBS_PREFIX/bin/aarch64-none-elf-pkg-config"
           test -x "$DEVKITA64/bin/aarch64-none-elf-g++"
+          test -x "$PKG_CONFIG"
           "$DEVKITA64/bin/aarch64-none-elf-g++" --version
-          pkg-config --list-all | grep -E '(^sdl2 |^libavformat |^libavcodec |^libswresample |^libavutil )'
-          pkg-config --modversion sdl2 libavformat libavcodec libswresample libavutil
+          "$PKG_CONFIG" --list-all | grep -E '(^sdl2 |^libavformat |^libavcodec |^libswresample |^libavutil )'
+          "$PKG_CONFIG" --modversion sdl2 libavformat libavcodec libswresample libavutil
       - name: Build Switch NRO
-        run: make -j2
+        run: |
+          export DEVKITA64="$DEVKITPRO/devkitA64"
+          export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
+          export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          make -j2
       - name: Verify NRO artifact
         run: |
           test -s nxdeck.nro
