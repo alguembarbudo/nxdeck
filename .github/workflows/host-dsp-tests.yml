@@ -69,7 +69,6 @@ jobs:
           pkg-config --list-all | grep -E '(^sdl2 |^libavformat |^libavcodec |^libswresample |^libavutil )'
           pkg-config --modversion sdl2 libavformat libavcodec libswresample libavutil
       - name: Build Switch NRO
-      - name: Build Switch NRO
         run: make -j2
       - name: Verify NRO artifact
         run: |
