@@ -156,9 +156,8 @@ class StreamDeckRenderer {
       phase_ = nextPosition - static_cast<double>(consumedFrames);
       done += count;
       playedFrames_ += static_cast<double>(count) * rate;
-      const double positionMs = playedFrames_ * (1000.0 / static_cast<double>(kSampleRate));
-      positionMilliseconds_.store(static_cast<std::uint32_t>(
-          std::min<double>(positionMs, 4294967294.0)), std::memory_order_release);
+      positionFrames_.store(static_cast<std::uint32_t>(
+          std::min<double>(playedFrames_, 4294967294.0)), std::memory_order_release);
 
       const bool eof = pulled.endOfStream || activeSession_->pcm().finished();
       if (eof) {
@@ -173,7 +172,8 @@ class StreamDeckRenderer {
   bool selected() const noexcept { return selected_; }
   bool playing() const noexcept { return playingSnapshot_.load(std::memory_order_acquire) != 0; }
   double positionSeconds() const noexcept {
-    return static_cast<double>(positionMilliseconds_.load(std::memory_order_acquire)) / 1000.0;
+    return static_cast<double>(positionFrames_.load(std::memory_order_acquire)) /
+           static_cast<double>(kSampleRate);
   }
   bool ended() const noexcept { return endedSnapshot_.load(std::memory_order_acquire) != 0; }
   bool hasSession() const noexcept { return activeSession_ != nullptr; }
@@ -184,7 +184,7 @@ class StreamDeckRenderer {
     carryCount_ = 0;
     phase_ = 0.0;
     playedFrames_ = 0.0;
-    if (resetPosition) positionMilliseconds_.store(0, std::memory_order_release);
+    if (resetPosition) positionFrames_.store(0, std::memory_order_release);
     lowL_.reset(); lowR_.reset();
     midL_.reset(); midR_.reset();
     highL_.reset(); highR_.reset();
@@ -240,7 +240,7 @@ class StreamDeckRenderer {
   std::size_t carryCount_ = 0;
   double phase_ = 0.0;
   double playedFrames_ = 0.0;
-  std::atomic<std::uint32_t> positionMilliseconds_{0};
+  std::atomic<std::uint32_t> positionFrames_{0};
   std::atomic<std::uint32_t> playingSnapshot_{0};
   std::atomic<std::uint32_t> endedSnapshot_{0};
 
