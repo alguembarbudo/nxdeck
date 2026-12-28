@@ -18,6 +18,8 @@ class SpscRing {
   static_assert((Capacity & (Capacity - 1)) == 0, "SpscRing capacity must be a power of two");
   static_assert(Capacity < (std::size_t{1} << 31), "SpscRing capacity must be below 2^31");
   static_assert(std::is_trivially_copyable<T>::value, "SpscRing items must be trivially copyable");
+  static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
+                "SpscRing requires lock-free 32-bit atomics on this target");
 
  public:
   SpscRing() = default;
