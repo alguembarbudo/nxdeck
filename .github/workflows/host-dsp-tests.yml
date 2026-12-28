@@ -62,9 +62,13 @@ jobs:
       - name: Verify Switch toolchain and portlibs
         run: |
           test -n "$DEVKITPRO"
-          test -n "$DEVKITA64"
-          aarch64-none-elf-g++ --version
+          export DEVKITA64="$DEVKITPRO/devkitA64"
+          export PATH="$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          test -x "$DEVKITA64/bin/aarch64-none-elf-g++"
+          "$DEVKITA64/bin/aarch64-none-elf-g++" --version
+          pkg-config --list-all | grep -E '(^sdl2 |^libavformat |^libavcodec |^libswresample |^libavutil )'
           pkg-config --modversion sdl2 libavformat libavcodec libswresample libavutil
+      - name: Build Switch NRO
       - name: Build Switch NRO
         run: make -j2
       - name: Verify NRO artifact
