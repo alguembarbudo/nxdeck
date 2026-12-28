@@ -1,5 +1,7 @@
 #include "track_session.h"
 
+#include <utility>
+
 namespace nx {
 
 TrackSession::~TrackSession() {
@@ -31,7 +33,7 @@ void TrackSession::requestCancel() noexcept {
 }
 
 bool TrackSession::wait() {
-  if (worker_ == nullptr) return workerDone();
+  if (worker_ == nullptr) return workerDone() && result_.ok;
   int threadStatus = 0;
   SDL_WaitThread(worker_, &threadStatus);
   worker_ = nullptr;
