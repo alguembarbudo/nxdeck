@@ -40,7 +40,7 @@ Use one bounded SPSC queue per deck. The UI thread is its only producer; the SDL
 - `SetScratchTarget(frame, enabled)`
 - `SetRate / SetVolume / SetEq`
 
-The command carries only scalar values and a registry slot index: no string, STL container, owning pointer or `shared_ptr` crosses into the callback. `DeckCommandQueue` aliases the existing SPSC ring, with one instance per deck. Generation-scoped commands can be rejected when they target a stale active generation.
+The command carries only scalar values and a registry slot index: no string, STL container, owning pointer or `shared_ptr` crosses into the callback. `DeckCommandQueue` aliases the existing SPSC ring, with one instance per deck. `acceptsGeneration()` only admits a strictly newer LoadSession; unload and transport/control commands must match the active generation, rejecting stale or replayed commands.
 
 Queue writes must be non-blocking. Coalesce high-frequency controls such as rate, volume, EQ and scratch target into atomic latest-value mailboxes, rather than allowing slider motion to fill the command queue. Discrete transport changes remain ordered commands. If the queue is full, the UI retains/retries the discrete command; the audio callback never waits.
 
@@ -63,13 +63,16 @@ The reaper must not infer safety from a shared_ptr count read in the callback. A
 
 ### PCM ring contract
 
-- One SPSC ring per deck: decoder worker is producer, SDL callback is consumer.
-- Store interleaved stereo float or S16 frames in a trivially copyable frame type.
-- Size for a bounded 2–4 seconds of audio, configurable after Switch measurements.
-- Decoder may block/sleep while waiting for ring capacity; callback must never block.
-- On underrun, callback writes silence for missing frames, increments an atomic counter and continues rendering the other deck.
-- On EOF, decoder publishes an explicit end marker after all final converted frames.
-- Seek starts a new generation or uses a decoder-acknowledged flush protocol; never reset both SPSC indices concurrently from UI and callback.
+The PCM transfer layer now lives in `source/pcm_stream_buffer.h` as `PcmStreamBuffer`, built on the tested SPSC primitive:
+
+- Stereo signed 16-bit frames at the engine's canonical 48 kHz rate.
+- Default capacity: 131072 frames (about 2.73 seconds / 512 KiB per deck); other capacities must be powers of two.
+- Decoder-worker `write()` is bounded and may accept only a partial block when full. Waiting/retry belongs only on the worker, never in the audio callback.
+- Audio-thread `pull()` always fills the requested span. If PCM is missing before EOF, it writes silence and increments a lock-free 32-bit underrun counter.
+- Decoder calls `finish()` only after publishing all final frames. A short final pull after EOF is silence, not an underrun; EOF is reported once the ring drains.
+- Host tests cover full/empty, wraparound, stereo ordering, silence fill, EOF and a 300000-frame producer/consumer run.
+
+This buffer is a tested transfer component, not yet connected to FFmpeg or the active Deck callback. Each stream object is single-use for one generation; do not reset its ring concurrently. A seek/replacement creates a new session/generation and follows the acknowledgement path above.
 
 ## Callback budget
 
@@ -94,11 +97,12 @@ All atomics used by the callback must be verified lock-free for the Switch targe
 ## Migration sequence
 
 1. [x] Add fixed-size command types, a per-deck SPSC queue alias, generation filtering and host tests. This step does not change active playback.
-2. Implement TrackSession with incremental local-file FFmpeg decoding into an SPSC ring; test it independently of SDL.
-3. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
-4. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
-5. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
-6. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
+2. [x] Add bounded stereo PCM stream buffer, silence-on-underrun behavior, EOF publication and host concurrency tests. Not yet connected to a decoder.
+3. Implement TrackSession with incremental local-file FFmpeg decoding into the PCM ring; test it independently of SDL.
+4. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
+5. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
+6. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
+7. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
 
 ## Required tests before removing the fallback
 
