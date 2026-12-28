@@ -160,7 +160,8 @@ struct ChannelLayoutHandle {
 
 StreamDecodeResult decodeFileToPcmStream(const std::string& path,
                                          PcmStreamBuffer<>& output,
-                                         const std::atomic<std::uint32_t>* cancel) {
+                                         const std::atomic<std::uint32_t>* cancel,
+                                         std::atomic<std::uint32_t>* durationMilliseconds) {
   StreamDecodeResult result;
   result.title = displayTitleFromPath(path);
 
@@ -274,6 +275,10 @@ StreamDecodeResult decodeFileToPcmStream(const std::string& path,
                                     ? static_cast<double>(format.value->duration) / AV_TIME_BASE
                                     : 0.0;
   result.durationSeconds = streamDuration > 0.0 ? streamDuration : formatDuration;
+  if (durationMilliseconds != nullptr && result.durationSeconds > 0.0) {
+    const double milliseconds = std::min<double>(result.durationSeconds * 1000.0, 4294967294.0);
+    durationMilliseconds->store(static_cast<std::uint32_t>(milliseconds), std::memory_order_release);
+  }
 
   std::vector<PcmFrame> converted;
   std::string decodeError;
@@ -409,6 +414,11 @@ StreamDecodeResult decodeFileToPcmStream(const std::string& path,
 
   if (result.durationSeconds <= 0.0 && result.framesDecoded > 0) {
     result.durationSeconds = static_cast<double>(result.framesDecoded) / kOutputSampleRate;
+  }
+  if (durationMilliseconds != nullptr && durationMilliseconds->load(std::memory_order_acquire) == 0 &&
+      result.durationSeconds > 0.0) {
+    const double milliseconds = std::min<double>(result.durationSeconds * 1000.0, 4294967294.0);
+    durationMilliseconds->store(static_cast<std::uint32_t>(milliseconds), std::memory_order_release);
   }
   return result;
 }
