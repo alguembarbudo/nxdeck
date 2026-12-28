@@ -48,7 +48,7 @@ class StreamDeckRenderer {
         activeGeneration_ = command.generation;
         selected_ = true;
         playing_ = false;
-        resetStreamState();
+        resetStreamState(true);
 
         if (hadPrevious) {
           registry.acknowledgeRetired(oldSlot, oldGeneration);
@@ -158,17 +158,23 @@ class StreamDeckRenderer {
         // selected_ remains true: EOF must not resume an older legacy track.
       }
     }
+    playingSnapshot_.store(playing_ ? 1u : 0u, std::memory_order_release);
   }
 
   bool selected() const noexcept { return selected_; }
-  bool playing() const noexcept { return playing_; }
+  bool playing() const noexcept { return playingSnapshot_.load(std::memory_order_acquire) != 0; }
+  double positionSeconds() const noexcept {
+    return static_cast<double>(positionMilliseconds_.load(std::memory_order_acquire)) / 1000.0;
+  }
   bool hasSession() const noexcept { return activeSession_ != nullptr; }
   std::uint64_t activeGeneration() const noexcept { return activeGeneration_; }
 
  private:
-  void resetStreamState() noexcept {
+  void resetStreamState(bool resetPosition) noexcept {
     carryCount_ = 0;
     phase_ = 0.0;
+    playedFrames_ = 0.0;
+    if (resetPosition) positionMilliseconds_.store(0, std::memory_order_release);
     lowL_.reset(); lowR_.reset();
     midL_.reset(); midR_.reset();
     highL_.reset(); highR_.reset();
@@ -184,7 +190,8 @@ class StreamDeckRenderer {
     activeSession_ = nullptr;
     activeSlot_ = AudioSessionRegistry<TrackSession>::kInvalidSlot;
     playing_ = false;
-    resetStreamState();
+    resetStreamState(false);
+    playingSnapshot_.store(0, std::memory_order_release);
 
     if (retired != nullptr) {
       registry.acknowledgeRetired(retiredSlot, retiredGeneration);
@@ -222,6 +229,9 @@ class StreamDeckRenderer {
   std::array<PcmFrame, 2> carry_{};
   std::size_t carryCount_ = 0;
   double phase_ = 0.0;
+  double playedFrames_ = 0.0;
+  std::atomic<std::uint32_t> positionMilliseconds_{0};
+  std::atomic<std::uint32_t> playingSnapshot_{0};
 
   Biquad lowL_, lowR_, midL_, midR_, highL_, highR_;
   float smLow_ = 0.0f, smMid_ = 0.0f, smHigh_ = 0.0f;
