@@ -114,7 +114,7 @@ void testRateTwoAndPause() {
     assert(silentLeft[i] == 0.0f && silentRight[i] == 0.0f);
   }
 
-  assert(!renderer.hasSession());
+  assert(renderer.hasSession());
   assert(registry.reclaim(slot, generation) == nullptr);  // still active, not yet retired
   nx::AudioCommand unload{};
   unload.type = nx::AudioCommandType::UnloadSession;
