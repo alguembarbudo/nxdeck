@@ -98,6 +98,7 @@ class App {
   std::unordered_map<std::string, std::weak_ptr<const TrackPcm>> cache_;
 
   bool handheld_ = false;
+  bool streamingMode_ = false;  // Future loads use bounded incremental decoding.
   bool showLibrary_ = false;
   int eqDeck_ = -1;  // -1 = closed, 0/1 = EQ overlay for that deck (handheld)
   int activeDeck_ = 0;
