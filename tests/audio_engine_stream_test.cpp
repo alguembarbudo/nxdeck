@@ -81,6 +81,7 @@ void testAudioEngineRendersIncrementalStream() {
     SDL_Delay(1);
   }
   assert(engine.streamBufferedFrames(0) >= kFrameCount);
+  assert(engine.streamReady(0));
   assert(engine.playStream(0));
 
   std::vector<float> interleaved(static_cast<std::size_t>(kFrameCount) * 2, 0.0f);
