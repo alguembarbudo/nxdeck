@@ -67,6 +67,8 @@ void testLinearPlaybackAndEofAcknowledgement() {
   assert(!renderer.hasSession());
   assert(renderer.selected());  // EOF must not reactivate a legacy whole-track deck.
   assert(!renderer.playing());
+  assert(renderer.ended());
+  assert(renderer.positionSeconds() > 0.0);
   assert(registry.reclaim(slot, generation) == session.get());
 }
 
