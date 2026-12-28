@@ -148,7 +148,10 @@ bool App::init() {
   if (SDL_GetRendererInfo(renderer_, &rinfo) == 0 && rinfo.name) rendererName_ = rinfo.name;
   logMsg("renderer: %s (vsync=%d)", rendererName_.c_str(), vsync_ ? 1 : 0);
 
-  audio_.init();
+  if (!audio_.init()) {
+    logMsg("audio initialization failed: %s", audio_.status().c_str());
+    return false;
+  }
 
 #ifdef __SWITCH__
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -188,6 +191,7 @@ void App::shutdown() {
     window_ = nullptr;
   }
   if (SDL_WasInit(0) != 0) SDL_Quit();
+  logShutdown();
 }
 
 void App::run() {
