@@ -503,6 +503,22 @@ void App::startNextLoad() {
   PendingLoad request = std::move(pendingLoads_.front());
   pendingLoads_.erase(pendingLoads_.begin());
 
+  if (streamingMode_) {
+    pointer_.pressed = false;
+    listDragging_ = false;
+    activeSliderId_ = 0;
+    loadingBanner_ = sanitizeForDisplay(trackDisplayName(request.path));
+    const bool loaded = audio_.loadStream(request.deckIndex, request.path);
+    loadingBanner_.clear();
+    if (loaded) {
+      setStatus(std::string("STREAM ") + (request.deckIndex == 0 ? "A" : "B") + ": BUFFERING");
+      if (handheld_ && pendingLoads_.empty()) showLibrary_ = false;
+    } else {
+      setStatus(std::string("STREAM LOAD FAILED: ") + trackDisplayName(request.path));
+    }
+    return;
+  }
+
   std::shared_ptr<const TrackPcm> track;
   auto cached = cache_.find(request.path);
   if (cached != cache_.end()) track = cached->second.lock();
@@ -876,6 +892,16 @@ void App::drawTopBar() {
 
   std::string act = std::string("ACTIVE: ") + (activeDeck_ == 0 ? "A" : "B");
   drawText(act, handheld_ ? 210 : 196, 18, 1, activeDeck_ == 0 ? kAccentA : kAccentB);
+
+  SDL_Rect streamModeR{handheld_ ? 274 : 266, 7, 74, 30};
+  if (hit(streamModeR)) {
+    streamingMode_ = !streamingMode_;
+    pointer_.pressed = false;
+    setStatus(streamingMode_ ? "STREAM MODE: BOUNDED PCM" : "LOCAL MODE: FULL TRACK");
+  }
+  drawButton(streamModeR, streamingMode_ ? "STREAM" : "LOCAL",
+             streamingMode_ ? kIndigoBg : kPanelHi,
+             streamingMode_ ? kIndigoFg : kTextDim, 1);
 
   const bool hasStatus = !statusMsg_.empty() && SDL_GetTicks64() < statusUntil_;
   const std::string loadStatus = loadingBanner_.empty() ? std::string() : "LOADING: " + loadingBanner_;
