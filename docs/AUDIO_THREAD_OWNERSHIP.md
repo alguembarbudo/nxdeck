@@ -1,0 +1,110 @@
+# Audio-thread ownership and safe track replacement
+
+This document specifies the next Deck refactor. It is deliberately separate from the first SPSC primitive: a ring buffer alone does not make the current callback real-time safe.
+
+## Current callback hazards
+
+The current `Deck::renderAdd()`:
+
+1. Takes `mtx_` to copy transport state.
+2. Copies `std::shared_ptr<const TrackPcm>` while holding that mutex.
+3. Reads the whole-track PCM vector directly.
+4. Takes the same mutex again to publish position/end-of-track state.
+5. May release the final shared owner of a very large PCM allocation when its local shared_ptr leaves scope.
+
+The callback must not be able to block behind the UI, and it must not be the thread that destroys a track or decoder.
+
+## Required ownership model
+
+### Audio thread owns playback state
+
+The SDL callback is the sole writer of:
+- source sample cursor;
+- playing/paused state as applied to playback;
+- active loop boundaries;
+- scratch interpolation state;
+- EQ biquad history and smoothed EQ values;
+- current stream generation and underrun counters.
+
+The UI reads telemetry through atomics or a small snapshot published by the callback. It does not mutate callback-owned fields directly.
+
+### UI-to-audio command channel
+
+Use one bounded SPSC queue per deck. The UI thread is its only producer; the SDL callback is its only consumer. Commands are fixed-size, trivially copyable values and include:
+- LoadGeneration(generation, raw PCM stream handle)
+- UnloadGeneration(generation)
+- Play / Pause / Stop / Cue
+- Seek(frame, generation)
+- SetLoop(startFrame, endFrame, enabled, generation)
+- SetScratchTarget(frame, enabled)
+- SetRate / SetVolume / SetEQ
+
+Queue writes must be non-blocking. Coalesce high-frequency controls such as rate, volume, EQ and scratch target into atomic latest-value mailboxes, rather than allowing slider motion to fill the command queue. Discrete transport changes remain ordered commands. If the queue is full, the UI retains/retries the discrete command; the audio callback never waits.
+
+### Track lifetime and generation handoff
+
+Do not put `shared_ptr` in the callback. A raw pointer is safe only while an off-audio owner guarantees lifetime.
+
+For the first incremental-decoder implementation:
+1. The UI/loader creates a TrackSession on a non-audio thread. It owns FFmpeg contexts, file/network source, decoder worker, metadata and the PCM ring.
+2. A stable TrackSession handle is registered in an engine-owned fixed slot before the Load command is submitted.
+3. The callback switches its raw pointer only when it consumes LoadGeneration and records the active generation.
+4. On replacement/unload, the UI marks the old session retired and submits a generation change. It does not destroy the old session.
+5. The callback acknowledges the generation after it has stopped reading the old ring/pointer.
+6. A non-audio reaper observes the acknowledgement and joins/stops the decoder worker, closes FFmpeg/file/network resources and frees the session.
+7. Stale decoder output is tagged with its generation and discarded by the worker/session boundary. The callback never follows stale data.
+
+The reaper must not infer safety from a shared_ptr count read in the callback. A single explicit audio-thread acknowledgement is the ownership boundary.
+
+### PCM ring contract
+
+- One SPSC ring per deck: decoder worker is producer, SDL callback is consumer.
+- Store interleaved stereo float or S16 frames in a trivially copyable frame type.
+- Size for a bounded 2–4 seconds of audio, configurable after Switch measurements.
+- Decoder may block/sleep while waiting for ring capacity; callback must never block.
+- On underrun, callback writes silence for missing frames, increments an atomic counter and continues rendering the other deck.
+- On EOF, decoder publishes an explicit end marker after all final converted frames.
+- Seek starts a new generation or uses a decoder-acknowledged flush protocol; never reset both SPSC indices concurrently from UI and callback.
+
+## Callback budget
+
+The callback may perform only bounded work:
+- consume a bounded number of commands;
+- read available PCM frames from each ring;
+- apply bounded interpolation/resampling and DSP;
+- write the full output buffer;
+- publish atomic telemetry.
+
+Forbidden in callback:
+- mutexes/condition variables;
+- allocation or deallocation;
+- shared_ptr/unique_ptr ownership changes that may destroy objects;
+- FFmpeg calls;
+- filesystem/network I/O;
+- logging, string formatting or UI calls;
+- unbounded retry loops or waits.
+
+All atomics used by the callback must be verified lock-free for the Switch target. A host test is not a substitute for an AArch64 Switch compile-time/runtime check.
+
+## Migration sequence
+
+1. Add command types, telemetry snapshots and tests without changing the active playback path.
+2. Implement TrackSession with incremental local-file FFmpeg decoding into an SPSC ring; test it independently of SDL.
+3. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
+4. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
+5. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
+6. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
+
+## Required tests before removing the fallback
+
+- producer/consumer sequence and wraparound under ThreadSanitizer on host;
+- decoder starvation and callback underrun: callback returns promptly and fills silence;
+- EOF and decoder flush;
+- seek while playing, repeated seeks, cue, loop and scratch;
+- replace/unload while callback is active, including rapid A/B replacements;
+- cancel decode while decoder is blocked on a full ring;
+- two decks streaming simultaneously for at least 30 minutes;
+- memory high-water remains bounded as source duration increases;
+- callback worst-case duration and underrun counters measured on Switch in TV and handheld modes.
+
+Do not mark the engine real-time safe until the Switch build and hardware stress tests pass.
