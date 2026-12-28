@@ -52,3 +52,29 @@ jobs:
             $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
       - name: Render incremental file through AudioEngine callback entry
         run: build/host-tests/audio_engine_stream_test
+
+  switch-nro:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:20260219
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Switch toolchain and portlibs
+        run: |
+          test -n "$DEVKITPRO"
+          test -n "$DEVKITA64"
+          aarch64-none-elf-g++ --version
+          pkg-config --modversion sdl2 libavformat libavcodec libswresample libavutil
+      - name: Build Switch NRO
+        run: make -j2
+      - name: Verify NRO artifact
+        run: |
+          test -s nxdeck.nro
+          sha256sum nxdeck.nro
+      - name: Upload Switch NRO
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxdeck-switch-nro
+          path: nxdeck.nro
+          if-no-files-found: error
+          retention-days: 7
