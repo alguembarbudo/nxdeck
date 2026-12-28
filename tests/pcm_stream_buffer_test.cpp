@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <cassert>
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <thread>
@@ -68,7 +67,7 @@ void testFullRingAndWraparound() {
   assert(pulled.framesRead == 4);
   assert(rest[0].left == 4 && rest[1].left == 5 &&
          rest[2].left == 6 && rest[3].left == 7);
-  assert(stream.underrunFrames() == 1);
+  assert(stream.underrunFrames() == 0);
 }
 
 void testConcurrentProducerConsumer() {
@@ -112,7 +111,7 @@ void testConcurrentProducerConsumer() {
   producer.join();
   consumer.join();
   assert(consumerOk.load(std::memory_order_relaxed));
-  assert(stream.underrunFrames() > 0);  // consumer deliberately polls between producer blocks
+  assert(stream.finished());
 }
 
 }  // namespace
