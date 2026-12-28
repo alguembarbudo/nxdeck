@@ -426,8 +426,9 @@ StreamDecodeResult decodeFileToPcmStream(const std::string& path,
     result.ok = true;
   }
 
-  if (result.durationSeconds <= 0.0 && result.framesDecoded > 0) {
-    result.durationSeconds = static_cast<double>(result.framesDecoded) / kOutputSampleRate;
+  if (result.durationSeconds <= 0.0 && decodedOutputFrames > 0) {
+    // Include the worker-discarded prefix when estimating total duration.
+    result.durationSeconds = static_cast<double>(decodedOutputFrames) / kOutputSampleRate;
   }
   if (durationMilliseconds != nullptr && durationMilliseconds->load(std::memory_order_acquire) == 0 &&
       result.durationSeconds > 0.0) {
