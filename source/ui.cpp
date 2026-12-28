@@ -209,6 +209,7 @@ void App::run() {
 
     processController();
     pollLoad();
+    audio_.reapStreamSessions();  // Reclaim retired decoder sessions off the audio thread.
     startNextLoad();
     draw();
     SDL_RenderPresent(renderer_);
