@@ -14,3 +14,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y g++
       - name: Run standalone DSP tests
         run: bash tests/run_host_tests.sh
+
+  incremental-ffmpeg-stream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 and FFmpeg development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ pkg-config libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev libavutil-dev
+      - name: Build incremental decoder integration test
+        run: |
+          mkdir -p build/host-tests
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+            -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
+            source/track_stream.cpp tests/track_stream_test.cpp \
+            -o build/host-tests/track_stream_test \
+            $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
+      - name: Decode synthetic WAV through bounded PCM ring
+        run: build/host-tests/track_stream_test
