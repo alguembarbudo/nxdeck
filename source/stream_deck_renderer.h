@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "audio_command.h"
+#include "mixer_dsp.h"
 #include "session_registry.h"
 #include "track_session.h"
 
@@ -101,15 +102,34 @@ class StreamDeckRenderer {
       const double lastSourcePosition = phase_ + static_cast<double>(count - 1) * rate;
       const std::size_t requiredFrames = static_cast<std::size_t>(std::floor(lastSourcePosition)) + 2;
       const std::size_t requestFrames = requiredFrames > inputFrames ? requiredFrames - inputFrames : 0;
+      // The compile-time capacity covers 512 output frames at 2x rate plus
+      // interpolation lookahead and the maximum two-frame carry.
+      if (inputFrames + requestFrames > input_.size()) {
+        // Defensive guard: never allow a malformed future rate/count change to
+        // overrun the preallocated callback scratch buffer.
+        for (int i = done; i < frames; ++i) {
+          outL[i] = 0.0f;
+          outR[i] = 0.0f;
+        }
+        playing_ = false;
+        return;
+      }
+
       PcmPullResult pulled{};
       if (requestFrames > 0) {
         pulled = activeSession_->pcm().pull(input_.data() + inputFrames, requestFrames);
-        inputFrames += requestFrames;
+        inputFrames += requestFrames;  // pull() fills missing frames with silence
+      }
+      if (inputFrames == 0) {
+        for (int i = done; i < frames; ++i) {
+          outL[i] = 0.0f;
+          outR[i] = 0.0f;
+        }
+        playing_ = false;
+        return;
       }
 
       double sourcePosition = phase_;
-      float peakL = 0.0f;
-      float peakR = 0.0f;
       for (int i = 0; i < count; ++i) {
         const std::size_t index = static_cast<std::size_t>(sourcePosition);
         const float fraction = static_cast<float>(sourcePosition - static_cast<double>(index));
@@ -124,8 +144,6 @@ class StreamDeckRenderer {
         right = highR_.process(midR_.process(lowR_.process(right))) * gain;
         outL[done + i] += left;
         outR[done + i] += right;
-        peakL = std::max(peakL, std::fabs(left));
-        peakR = std::max(peakR, std::fabs(right));
         sourcePosition += rate;
       }
 
