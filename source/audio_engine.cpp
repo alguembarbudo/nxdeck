@@ -91,6 +91,8 @@ bool AudioEngine::loadStream(int deckIndex, const std::string& path) {
     session->wait();
     return false;
   }
+  streamTitles_[deckIndex] = session->title();
+  streamDurations_[deckIndex] = 0.0;
   streamOwners_[deckIndex][slot] = std::move(session);
 
   AudioCommand load{};
@@ -156,7 +158,10 @@ void AudioEngine::reapStreamSessions() {
       if (!owner) continue;
       TrackSession* retired =
           streamRegistry_[deckIndex].reclaim(static_cast<std::uint16_t>(slot), owner->generation());
-      if (retired == owner.get()) owner.reset();
+      if (retired == owner.get()) {
+        streamDurations_[deckIndex] = owner->durationSeconds();
+        owner.reset();
+      }
     }
   }
 }
@@ -199,13 +204,8 @@ bool AudioEngine::streamPlaying(int deckIndex) const noexcept {
 }
 
 std::string AudioEngine::streamTitle(int deckIndex) const {
-  if (deckIndex < 0 || deckIndex > 1) return {};
-  const std::uint64_t generation = requestedStreamGeneration_[deckIndex];
-  if (generation == 0) return {};
-  for (const auto& owner : streamOwners_[deckIndex]) {
-    if (owner && owner->generation() == generation) return owner->title();
-  }
-  return {};
+  if (deckIndex < 0 || deckIndex > 1 || !streamRequested_[deckIndex].load(std::memory_order_acquire)) return {};
+  return streamTitles_[deckIndex];
 }
 
 double AudioEngine::streamDurationSeconds(int deckIndex) const noexcept {
@@ -215,7 +215,7 @@ double AudioEngine::streamDurationSeconds(int deckIndex) const noexcept {
   for (const auto& owner : streamOwners_[deckIndex]) {
     if (owner && owner->generation() == generation) return owner->durationSeconds();
   }
-  return 0.0;
+  return streamDurations_[deckIndex];
 }
 
 double AudioEngine::streamPositionSeconds(int deckIndex) const noexcept {
