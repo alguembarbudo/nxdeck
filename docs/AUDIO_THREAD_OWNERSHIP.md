@@ -1,6 +1,6 @@
 # Audio-thread ownership and safe track replacement
 
-This document specifies the next Deck refactor. It is deliberately separate from the first SPSC primitive: a ring buffer alone does not make the current callback real-time safe.
+This document specifies the next Deck refactor. A ring buffer or decoder by itself does not make the current callback real-time safe.
 
 ## Current callback hazards
 
@@ -50,7 +50,7 @@ Important: this protocol is currently a tested building block, not yet connected
 
 Do not put `shared_ptr` in the callback. A session slot is a stable index into an engine-owned registry. The registry owner must keep the session alive until the callback has acknowledged that it no longer reads that slot.
 
-For the first incremental-decoder implementation:
+The required TrackSession design:
 1. The UI/loader creates a TrackSession on a non-audio thread. It owns FFmpeg contexts, file/network source, decoder worker, metadata and the PCM ring.
 2. A stable TrackSession handle is registered in an engine-owned fixed slot before the Load command is submitted.
 3. The callback resolves the slot only when it consumes LoadSession and records the active generation.
@@ -61,18 +61,21 @@ For the first incremental-decoder implementation:
 
 The reaper must not infer safety from a shared_ptr count read in the callback. A single explicit audio-thread acknowledgement is the ownership boundary.
 
-### PCM ring contract
+### PCM ring and incremental FFmpeg decoder
 
-The PCM transfer layer now lives in `source/pcm_stream_buffer.h` as `PcmStreamBuffer`, built on the tested SPSC primitive:
+The PCM transfer layer lives in `source/pcm_stream_buffer.h` as `PcmStreamBuffer`, built on the tested SPSC primitive:
 
 - Stereo signed 16-bit frames at the engine's canonical 48 kHz rate.
 - Default capacity: 131072 frames (about 2.73 seconds / 512 KiB per deck); other capacities must be powers of two.
 - Decoder-worker `write()` is bounded and may accept only a partial block when full. Waiting/retry belongs only on the worker, never in the audio callback.
 - Audio-thread `pull()` always fills the requested span. If PCM is missing before EOF, it writes silence and increments a lock-free 32-bit underrun counter.
 - Decoder calls `finish()` only after publishing all final frames. A short final pull after EOF is silence, not an underrun; EOF is reported once the ring drains.
+- `source/track_stream.cpp` now contains `decodeFileToPcmStream()`: it reuses FFmpeg's local-file custom AVIO approach, decodes and resamples incrementally, and publishes small converted blocks directly to the ring.
+- If the ring fills, only the decoder worker waits/retries; cancellation is checked during file reads and while applying back-pressure. On exit it publishes EOF after the last accepted PCM frames.
 - Host tests cover full/empty, wraparound, stereo ordering, silence fill, EOF and a 300000-frame producer/consumer run.
+- A second CI job compiles the real FFmpeg decoder against SDL2/FFmpeg development libraries and decodes a generated 160000-frame WAV (longer than the default ring), checking every output sample and exact frame count.
 
-This buffer is a tested transfer component, not yet connected to FFmpeg or the active Deck callback. Each stream object is single-use for one generation; do not reset its ring concurrently. A seek/replacement creates a new session/generation and follows the acknowledgement path above.
+The decoder function is worker-side plumbing only. It is not yet wrapped in a TrackSession, called by the UI, or read by the active Deck callback. Each stream object is single-use for one generation; do not reset its ring concurrently. A seek/replacement creates a new session/generation and follows the acknowledgement path above.
 
 ## Callback budget
 
@@ -97,12 +100,13 @@ All atomics used by the callback must be verified lock-free for the Switch targe
 ## Migration sequence
 
 1. [x] Add fixed-size command types, a per-deck SPSC queue alias, generation filtering and host tests. This step does not change active playback.
-2. [x] Add bounded stereo PCM stream buffer, silence-on-underrun behavior, EOF publication and host concurrency tests. Not yet connected to a decoder.
-3. Implement TrackSession with incremental local-file FFmpeg decoding into the PCM ring; test it independently of SDL.
-4. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
-5. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
-6. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
-7. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
+2. [x] Add bounded stereo PCM stream buffer, silence-on-underrun behavior, EOF publication and host concurrency tests.
+3. [x] Add worker-side incremental local-file FFmpeg decode into the PCM ring and a host integration test that forces ring back-pressure. Still not called by the application.
+4. Implement TrackSession start/cancel/join, metadata handoff and explicit worker ownership.
+5. Add an opt-in streamed Deck path while retaining the existing whole-track path as a fallback.
+6. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass.
+7. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
+8. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
 
 ## Required tests before removing the fallback
 
