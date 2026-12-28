@@ -1,6 +1,9 @@
 #include "track_session.h"
 
 #include <utility>
+#include <algorithm>
+
+#include "util.h"
 
 namespace nx {
 
@@ -15,6 +18,9 @@ bool TrackSession::start(std::string path, std::uint64_t generation) {
   }
 
   path_ = std::move(path);
+  title_ = sanitizeForDisplay(fileStem(path_));
+  if (title_.empty()) title_ = "UNTITLED";
+  durationMilliseconds_.store(0, std::memory_order_release);
   generation_ = generation;
   cancel_.store(0, std::memory_order_release);
   state_.store(static_cast<std::uint32_t>(TrackSessionState::Starting), std::memory_order_release);
@@ -58,13 +64,18 @@ int SDLCALL TrackSession::workerEntry(void* userdata) {
 
 int TrackSession::runWorker() {
   state_.store(static_cast<std::uint32_t>(TrackSessionState::Running), std::memory_order_release);
-  result_ = decodeFileToPcmStream(path_, pcm_, &cancel_);
+  result_ = decodeFileToPcmStream(path_, pcm_, &cancel_, &durationMilliseconds_);
 
   TrackSessionState finalState = TrackSessionState::Failed;
   if (result_.cancelled) {
     finalState = TrackSessionState::Cancelled;
   } else if (result_.ok) {
     finalState = TrackSessionState::Finished;
+  }
+  // Publish fallback duration if the container did not provide one.
+  if (durationMilliseconds_.load(std::memory_order_acquire) == 0 && result_.durationSeconds > 0.0) {
+    const double milliseconds = std::min<double>(result_.durationSeconds * 1000.0, 4294967294.0);
+    durationMilliseconds_.store(static_cast<std::uint32_t>(milliseconds), std::memory_order_release);
   }
   // Publishes result_ and all worker writes before consumers inspect metadata.
   state_.store(static_cast<std::uint32_t>(finalState), std::memory_order_release);
