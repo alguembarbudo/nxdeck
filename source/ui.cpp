@@ -1000,8 +1000,7 @@ void App::drawBootScreen() {
     drawText("NXDECK", 640, 340, 8, white, 1);
     drawText("TWO DECKS. ONE MIX.", 640, 420, 3, cyan, 1);
     drawText("LOCAL LIBRARY  /  INCREMENTAL STREAMING  /  REAL-TIME MIXING", 640, 476, 1, muted, 1);
-    const Uint8 promptAlpha = static_cast<Uint8>(alpha * (0.72f + 0.28f * std::sin(elapsed * 4.0f)));
-    drawText("PRESS A TO START", 640, 560, 2, SDL_Color{251, 146, 60, promptAlpha}, 1);
+    drawText("PRESS A TO START", 640, 560, 2, SDL_Color{251, 146, 60, alpha}, 1);
     drawText("AUDIO IS YOURS TO SHAPE", 640, 598, 1, muted, 1);
   }
 
