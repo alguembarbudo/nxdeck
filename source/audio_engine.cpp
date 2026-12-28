@@ -128,6 +128,7 @@ bool AudioEngine::queueStreamCommand(int deckIndex, AudioCommandType type) {
 }
 
 bool AudioEngine::playStream(int deckIndex) {
+  if (!streamReady(deckIndex)) return false;
   return queueStreamCommand(deckIndex, AudioCommandType::Play);
 }
 
@@ -165,6 +166,23 @@ std::size_t AudioEngine::streamBufferedFrames(int deckIndex) const noexcept {
     if (owner && owner->generation() == generation) return owner->pcm().readableFrames();
   }
   return 0;
+}
+
+bool AudioEngine::streamReady(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1) return false;
+  const std::uint64_t generation = requestedStreamGeneration_[deckIndex];
+  if (generation == 0) return false;
+
+  constexpr std::size_t kPrebufferFrames = 4096;  // ~85 ms at 48 kHz.
+  for (const auto& owner : streamOwners_[deckIndex]) {
+    if (!owner || owner->generation() != generation) continue;
+    const std::size_t buffered = owner->pcm().readableFrames();
+    if (buffered >= kPrebufferFrames) return true;
+    // Short files may never reach the normal prebuffer threshold; allow them
+    // only once the decoder has successfully published EOF.
+    return owner->workerDone() && owner->result().ok && buffered > 0;
+  }
+  return false;
 }
 
 bool AudioEngine::streamSelected(int deckIndex) const noexcept {
