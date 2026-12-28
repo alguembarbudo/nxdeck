@@ -143,6 +143,7 @@ void testReplacementAcknowledgesOldSessionAndRejectsStaleCommands() {
   loadFirst.type = nx::AudioCommandType::LoadSession;
   loadFirst.sessionSlot = firstSlot;
   loadFirst.generation = 100;
+  loadFirst.flags = nx::kAudioCommandFlagStartPlaying;
   assert(commands.tryWrite(loadFirst));
   renderer.processCommands(registry, commands);
   assert(renderer.hasSession());
