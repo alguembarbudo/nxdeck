@@ -64,6 +64,22 @@ class AudioSessionRegistry {
     return true;
   }
 
+  // Control thread only, and only when the matching LoadSession command was
+  // never enqueued. This rolls back a publication after a queue-capacity error;
+  // it must never be used for a session visible to the audio thread.
+  Session* discardUnqueued(std::uint16_t index, std::uint64_t generation) noexcept {
+    if (index >= Capacity) return nullptr;
+    Slot& slot = slots_[index];
+    if (slot.session == nullptr || slot.generation != generation ||
+        slot.acknowledged.load(std::memory_order_relaxed) != 0) {
+      return nullptr;
+    }
+    Session* discarded = slot.session;
+    slot.session = nullptr;
+    slot.generation = 0;
+    return discarded;
+  }
+
   // Control/reaper thread only. Returns ownership to the caller once the
   // callback has acknowledged retirement; deletion/joining happens off audio.
   Session* reclaim(std::uint16_t index, std::uint64_t generation) noexcept {
