@@ -15,6 +15,12 @@ This document is the target architecture, not a claim that the redesign is alrea
 - `AudioEngine::init()` failure was not propagated by `App::init()`.
 - The current BPM estimate is a coarse tempo guess, not a beatgrid or phase estimate.
 
+## Implemented first building block on the Audio Engine 2.0 branch
+
+- `source/spsc_ring.h` now provides a bounded, allocation-free SPSC ring primitive with acquire/release publication and non-blocking read/write operations.
+- Host tests cover empty/full behavior, wraparound, bulk transfers, and a 500,000-item producer/consumer sequence.
+- The ring is not wired into `Deck` yet; decoder integration and audio-thread ownership changes remain separate, hardware-tested steps.
+
 ## Target ownership model
 
 1. UI/control thread owns user-facing state and submits small, fixed-size commands.
