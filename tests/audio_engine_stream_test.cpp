@@ -129,6 +129,24 @@ void testAudioEngineRendersIncrementalStream() {
   assert(!engine.streamSelected(0));
   for (float sample : tail) assert(sample == 0.0f);
 
+  // A local whole-track Deck can be loaded again after the stream is retired.
+  auto local = std::make_shared<nx::TrackPcm>();
+  local->valid = true;
+  local->samples.resize(32);
+  for (std::size_t i = 0; i < 16; ++i) {
+    local->samples[i * 2] = 4000;
+    local->samples[i * 2 + 1] = -4000;
+  }
+  local->duration = 16.0 / kSampleRate;
+  assert(engine.deck(0).load(local));
+  engine.deck(0).play();
+  std::array<float, 16> legacyOutput{};
+  engine.render(legacyOutput.data(), 8);
+  for (int i = 0; i < 7; ++i) {
+    assert(near(legacyOutput[static_cast<std::size_t>(i) * 2], 4000.0f / 32768.0f * 1.4f));
+    assert(near(legacyOutput[static_cast<std::size_t>(i) * 2 + 1], -4000.0f / 32768.0f * 1.4f));
+  }
+
   engine.shutdown();
   std::remove(kWavePath);
 }
