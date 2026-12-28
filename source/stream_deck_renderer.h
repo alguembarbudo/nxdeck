@@ -163,6 +163,7 @@ class StreamDeckRenderer {
       const bool eof = pulled.endOfStream || activeSession_->pcm().finished();
       if (eof) {
         retireActive(registry);
+        endedSnapshot_.store(1, std::memory_order_release);
         // selected_ remains true: EOF must not resume an older legacy track.
       }
     }
