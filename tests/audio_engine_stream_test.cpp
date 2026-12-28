@@ -73,7 +73,15 @@ void testAudioEngineRendersIncrementalStream() {
   engine.setCrossfader(-1.0f);
   engine.setMasterVolume(1.0f);
   engine.deck(0).setVolume(1.0f);
+  auto legacy = std::make_shared<nx::TrackPcm>();
+  legacy->valid = true;
+  legacy->samples.resize(64);
+  legacy->duration = 64.0 / kSampleRate;
+  assert(engine.deck(0).load(legacy));
+  legacy.reset();
+  assert(engine.deck(0).track());
   assert(engine.loadStream(0, kWavePath));
+  assert(!engine.deck(0).track());  // Legacy whole-track PCM is released off-callback.
   assert(engine.streamSelected(0));
 
   for (int attempt = 0; attempt < 3000 &&
@@ -82,6 +90,8 @@ void testAudioEngineRendersIncrementalStream() {
   }
   assert(engine.streamBufferedFrames(0) >= kFrameCount);
   assert(engine.streamReady(0));
+  assert(engine.streamTitle(0) == "nxdeck_audio_engine_stream_test");
+  assert(engine.streamDurationSeconds(0) > 0.08);
   assert(engine.playStream(0));
 
   std::vector<float> interleaved(static_cast<std::size_t>(kFrameCount) * 2, 0.0f);
@@ -105,8 +115,12 @@ void testAudioEngineRendersIncrementalStream() {
     assert(near(interleaved[static_cast<std::size_t>(i) * 2 + 1], expectedR));
   }
 
+  assert(engine.streamEnded(0));
+  assert(!engine.streamPlaying(0));
+  assert(engine.streamPositionSeconds(0) > 0.08);
   engine.reapStreamSessions();
   assert(engine.streamBufferedFrames(0) == 0);
+  assert(engine.streamDurationSeconds(0) > 0.08);  // retained after reaping
   assert(engine.streamSelected(0));  // EOF holds the streamed selection; no legacy fallback.
 
   assert(engine.unloadStream(0));
