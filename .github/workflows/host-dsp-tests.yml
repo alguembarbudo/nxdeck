@@ -33,3 +33,12 @@ jobs:
             $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
       - name: Decode synthetic WAV through bounded PCM session
         run: build/host-tests/track_session_test
+      - name: Build streamed deck callback consumer test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+            -Isource $(pkg-config --cflags sdl2 libavformat libavcodec libswresample libavutil) \
+            source/track_stream.cpp source/track_session.cpp tests/stream_deck_renderer_test.cpp \
+            -o build/host-tests/stream_deck_renderer_test \
+            $(pkg-config --libs sdl2 libavformat libavcodec libswresample libavutil)
+      - name: Validate streamed deck mixing and lifetime
+        run: build/host-tests/stream_deck_renderer_test
