@@ -71,6 +71,12 @@ jobs:
           "$DEVKITA64/bin/aarch64-none-elf-g++" --version
           "$PKG_CONFIG" --list-all | grep -E '(^sdl2 |^libavformat |^libavcodec |^libswresample |^libavutil )'
           "$PKG_CONFIG" --modversion sdl2 libavformat libavcodec libswresample libavutil
+      - name: Dry-run Makefile and validate target linker flags
+        run: |
+          export DEVKITA64="$DEVKITPRO/devkitA64"
+          export PORTLIBS_PREFIX="$DEVKITPRO/portlibs/switch"
+          export PATH="$PORTLIBS_PREFIX/bin:$DEVKITA64/bin:$DEVKITPRO/tools/bin:$PATH"
+          make -n
       - name: Build Switch NRO
         run: |
           export DEVKITA64="$DEVKITPRO/devkitA64"
