@@ -960,6 +960,10 @@ void App::drawBootScreen() {
   SDL_RenderClear(renderer_);
 
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+  const SDL_Color cyan{34, 211, 238, alpha};
+  const SDL_Color amber{251, 146, 60, alpha};
+  const SDL_Color white{235, 242, 250, alpha};
+  const SDL_Color muted{119, 139, 164, alpha};
 
   if (bootScreen_ == BootScreen::Splash) {
     // The splash is a standalone brand ident: a vinyl platter and tonearm.

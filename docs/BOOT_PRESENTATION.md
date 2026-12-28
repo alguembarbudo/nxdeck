@@ -3,12 +3,12 @@
 The app opens with two native SDL-rendered screens before exposing mixer controls.
 
 ## Splash
-- Original dual-channel waveform mark: cyan (Deck A) and amber (Deck B).
-- NXDECK wordmark and short product descriptor.
+- Distinct vinyl-platter and tonearm brand ident, with concentric grooves and split cyan/amber center label.
+- Copy: “AUDIO IN MOTION” and “DUAL-DECK MIXING SYSTEM”.
 - 600 ms fade-in, 1.4 s hold, 600 ms fade-out.
 
 ## Start screen
-- Framed dark composition with the same dual-channel visual identity.
+- Separate framed waveform composition with its own large NXDECK wordmark and start prompt.
 - Copy: "TWO DECKS. ONE MIX."
 - Waits for A on Switch, touch/click, Enter, or Space on desktop.
 - 650 ms fade-in; after confirmation, a 520 ms fade-out transitions into the mixer.
