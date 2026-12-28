@@ -107,10 +107,6 @@ class StreamDeckRenderer {
       if (inputFrames + requestFrames > input_.size()) {
         // Defensive guard: never allow a malformed future rate/count change to
         // overrun the preallocated callback scratch buffer.
-        for (int i = done; i < frames; ++i) {
-          outL[i] = 0.0f;
-          outR[i] = 0.0f;
-        }
         playing_ = false;
         return;
       }
@@ -121,10 +117,6 @@ class StreamDeckRenderer {
         inputFrames += requestFrames;  // pull() fills missing frames with silence
       }
       if (inputFrames == 0) {
-        for (int i = done; i < frames; ++i) {
-          outL[i] = 0.0f;
-          outR[i] = 0.0f;
-        }
         playing_ = false;
         return;
       }
