@@ -44,6 +44,7 @@ class AudioEngine {
   bool unloadStream(int deckIndex);
   void reapStreamSessions();
   std::size_t streamBufferedFrames(int deckIndex) const noexcept;
+  static constexpr std::size_t streamBufferCapacityFrames() noexcept { return PcmStreamBuffer<>::capacityFrames(); }
   bool streamReady(int deckIndex) const noexcept;
   bool streamSelected(int deckIndex) const noexcept;
   bool streamPlaying(int deckIndex) const noexcept;
