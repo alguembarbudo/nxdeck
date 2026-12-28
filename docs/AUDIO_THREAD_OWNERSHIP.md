@@ -71,9 +71,11 @@ The PCM transfer layer lives in `source/pcm_stream_buffer.h` as `PcmStreamBuffer
 
 The new `StreamDeckRenderer` consumes generation-tagged Load/Unload/Play/Pause commands, renders from the bounded ring with fixed scratch arrays and linear resampling (0.5x–2x), applies the three Biquad EQ bands, and acknowledges retirement on replacement, unload or EOF. It limits command processing to 16 items per callback and renders in bounded 512-frame blocks. Tests validate exact-rate playback, 2x resampling, pause, EOF, replacement acknowledgement and stale-command rejection.
 
-`AudioEngine` now owns per-deck registries, command queues and `TrackSession` owners. Its real render/callback path consumes commands at the buffer boundary and routes each selected stream through `StreamDeckRenderer`; decks without a streamed selection continue through the original `Deck::renderAdd()` path. The control-thread API is `loadStream()`, `playStream()`, `pauseStream()`, `unloadStream()`, `streamBufferedFrames()`, `streamSelected()` and `reapStreamSessions()`. `loadStream()` leaves playback paused. `playStream()` now refuses to queue Play until at least 4096 frames (~85 ms) are buffered, or the decoder has completed a shorter file successfully. Callers can poll `streamReady()` / `streamBufferedFrames()` before enabling Play. The main UI loop now reaps retired sessions off the audio thread.
+`AudioEngine` now owns per-deck registries, command queues and `TrackSession` owners. Its real render/callback path consumes commands at the buffer boundary and routes each selected stream through `StreamDeckRenderer`; decks without a streamed selection continue through the original `Deck::renderAdd()` path. The control-thread API includes `loadStream()`, `playStream()`, `pauseStream()`, `unloadStream()`, `streamBufferedFrames()`, `streamReady()`, `streamSelected()`, title/duration/position telemetry and `reapStreamSessions()`. `playStream()` refuses to queue Play until at least 4096 frames (~85 ms) are buffered, or the decoder has completed a shorter file successfully. A stream's title is immutable; duration and playhead are published through small lock-free telemetry values. The main UI loop reaps retired sessions off the audio thread. On stream activation, the audio device is locked at a buffer boundary before legacy whole-track PCM is unloaded, so its final release occurs on the control thread.
 
-This is an AudioEngine API/backend integration, not yet a user-facing UI mode: the existing UI's library loader still creates whole-track `TrackPcm` and its Play/Cue/Loop/Scratch controls still target the legacy `Deck`. The stream renderer currently implements Play/Pause and linear rate/EQ snapshots; seek, cue, loop, scratch and streamed waveform/BPM metadata are not yet integrated. Each stream is single-use for one generation; do not reset its ring concurrently. A seek/replacement creates a new session/generation and follows the acknowledgement path above.
+The UI now has an opt-in `STREAM/LOCAL` mode switch in the top bar (or both stick clicks together on a controller). Library loading uses incremental decoding only when STREAM is selected; LOCAL retains the original whole-track decoder. Stream mode displays the track title, elapsed/duration time and bounded ring occupancy. Play/Pause, pitch, volume, EQ and crossfader work on the streamed branch. Cue/seek, loop, scratch, BPM sync and detailed waveform are intentionally disabled and labelled until generation-safe decoder transport and analysis are implemented. Loading a local track after a stream queues an unload before returning the deck to the legacy path.
+
+Important: the streamed branch is designed to avoid callback locks, allocation and ownership destruction, but the legacy `Deck::renderAdd()` fallback still takes a mutex and copies a `shared_ptr`. Do not claim the complete AudioEngine is real-time safe until that fallback is retired after equivalent transport tests.
 
 ## Callback budget
 
@@ -103,11 +105,12 @@ All atomics used by the callback must be verified lock-free for the Switch targe
 4. [x] Add TrackSession start/cancel/join lifecycle and cancellation-under-full-ring tests.
 5. [x] Add fixed-capacity session registry with slot-generation validation and explicit audio-thread retirement acknowledgement.
 6. [x] Add a streamed-deck consumer with bounded resampling/EQ and lifetime acknowledgements.
-7. [x] Connect per-deck registries, command queues and renderer to the real AudioEngine render/callback path; retain legacy playback as fallback. A host integration test verifies exact output for 4096 decoded frames.
-8. Integrate the UI loader and Play/Pause controls, then add generation-aware seek, cue, loop and scratch commands. Preserve whole-track waveform/BPM metadata only until replacement analysis is ready.
-9. Switch one deck at a time only after seek, cue, pause, EOF and replacement tests pass on host and Switch.
-10. Remove the old mutex/shared_ptr callback path after both decks pass the stress suite.
-11. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
+7. [x] Connect per-deck registries, command queues and renderer to the real AudioEngine render/callback path; retain legacy playback as fallback.
+8. [x] Add opt-in STREAM/LOCAL UI mode, stream metadata, prebuffer gate, Play/Pause and pitch/EQ/volume/crossfader routing. Local files remain available through the legacy mode.
+9. Add generation-aware seek/cue, loop and scratch commands; add streamed waveform/BPM analysis only when its incremental analysis budget is defined.
+10. Test two streamed decks simultaneously, repeated replace/unload, starvation recovery, callback timing and memory high-water on Switch.
+11. Remove the old mutex/shared_ptr callback path only after both modes pass the full stress suite.
+12. Add authorized network sources by implementing a new TrackSession source; do not create a separate mixer or callback.
 
 ## Required tests before removing the fallback
 
