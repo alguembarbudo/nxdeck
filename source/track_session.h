@@ -38,6 +38,10 @@ class TrackSession {
   TrackSessionState state() const noexcept;
   bool workerDone() const noexcept;
   std::uint64_t generation() const noexcept { return generation_; }
+  const std::string& title() const noexcept { return title_; }
+  double durationSeconds() const noexcept {
+    return static_cast<double>(durationMilliseconds_.load(std::memory_order_acquire)) / 1000.0;
+  }
 
   PcmStreamBuffer<>& pcm() noexcept { return pcm_; }
   const PcmStreamBuffer<>& pcm() const noexcept { return pcm_; }
@@ -55,6 +59,8 @@ class TrackSession {
   SDL_Thread* worker_ = nullptr;
   std::string path_;
   std::uint64_t generation_ = 0;
+  std::string title_;
+  std::atomic<std::uint32_t> durationMilliseconds_{0};
   StreamDecodeResult result_;
 };
 
