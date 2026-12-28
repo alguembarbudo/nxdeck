@@ -48,29 +48,14 @@ static_assert(std::is_standard_layout<AudioCommand>::value,
 template <std::size_t Capacity = 64>
 using DeckCommandQueue = SpscRing<AudioCommand, Capacity>;
 
-inline bool isGenerationScoped(AudioCommandType type) noexcept {
-  switch (type) {
-    case AudioCommandType::Play:
-    case AudioCommandType::Pause:
-    case AudioCommandType::Stop:
-    case AudioCommandType::Cue:
-    case AudioCommandType::Seek:
-    case AudioCommandType::SetLoop:
-    case AudioCommandType::SetScratch:
-    case AudioCommandType::SetRate:
-    case AudioCommandType::SetVolume:
-    case AudioCommandType::SetEq:
-      return true;
-    case AudioCommandType::LoadSession:
-    case AudioCommandType::UnloadSession:
-      return false;
-  }
-  return false;
-}
-
-inline bool targetsGeneration(const AudioCommand& command,
+inline bool acceptsGeneration(const AudioCommand& command,
                               std::uint64_t activeGeneration) noexcept {
-  return !isGenerationScoped(command.type) || command.generation == activeGeneration;
+  // A load is the only forward transition. Reject old/replayed loads; unload
+  // and all transport/control commands must target the currently active deck.
+  if (command.type == AudioCommandType::LoadSession) {
+    return command.generation > activeGeneration;
+  }
+  return command.generation == activeGeneration;
 }
 
 }  // namespace nx
