@@ -17,7 +17,7 @@ void testCannotReclaimBeforeAudioAcknowledges() {
   FakeSession first{1};
 
   const std::uint16_t slot = registry.publish(&first, 10);
-  assert(slot != nx::AudioSessionRegistry<FakeSession, 2>::kInvalidSlot);
+  assert((slot != nx::AudioSessionRegistry<FakeSession, 2>::kInvalidSlot));
   assert(registry.resolve(slot, 10) == &first);
   assert(registry.resolve(slot, 9) == nullptr);
   assert(registry.reclaim(slot, 10) == nullptr);
@@ -34,8 +34,8 @@ void testSlotCannotBeReusedUntilReclaimed() {
 
   const auto firstSlot = registry.publish(&first, 100);
   assert(firstSlot == 0);
-  assert(registry.publish(&second, 101) ==
-         nx::AudioSessionRegistry<FakeSession, 1>::kInvalidSlot);
+  assert((registry.publish(&second, 101) ==
+          nx::AudioSessionRegistry<FakeSession, 1>::kInvalidSlot));
 
   assert(registry.acknowledgeRetired(firstSlot, 100));
   assert(registry.reclaim(firstSlot, 100) == &first);
@@ -56,7 +56,7 @@ void testSpscPublicationToAudioThreadAndAckBackToReaper() {
 
   const std::uint64_t generation = 77;
   const std::uint16_t slot = registry.publish(&session, generation);
-  assert(slot != nx::AudioSessionRegistry<FakeSession, 2>::kInvalidSlot);
+  assert((slot != nx::AudioSessionRegistry<FakeSession, 2>::kInvalidSlot));
 
   nx::AudioCommand load{};
   load.type = nx::AudioCommandType::LoadSession;
