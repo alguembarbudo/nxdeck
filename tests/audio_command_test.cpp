@@ -53,15 +53,22 @@ void testGenerationFiltering() {
   nx::AudioCommand seek{};
   seek.type = nx::AudioCommandType::Seek;
   seek.generation = 10;
-  assert(nx::targetsGeneration(seek, 10));
-  assert(!nx::targetsGeneration(seek, 11));
+  assert(nx::acceptsGeneration(seek, 10));
+  assert(!nx::acceptsGeneration(seek, 11));
+
+  nx::AudioCommand unload{};
+  unload.type = nx::AudioCommandType::UnloadSession;
+  unload.generation = 10;
+  assert(nx::acceptsGeneration(unload, 10));
+  assert(!nx::acceptsGeneration(unload, 9));
 
   nx::AudioCommand load{};
   load.type = nx::AudioCommandType::LoadSession;
   load.generation = 11;
   load.sessionSlot = 3;
-  assert(nx::targetsGeneration(load, 10));
-  assert(!nx::isGenerationScoped(load.type));
+  assert(nx::acceptsGeneration(load, 10));
+  assert(!nx::acceptsGeneration(load, 11));
+  assert(!nx::acceptsGeneration(load, 12));
 }
 
 }  // namespace
