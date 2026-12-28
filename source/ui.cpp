@@ -959,37 +959,71 @@ void App::drawBootScreen() {
   SDL_SetRenderDrawColor(renderer_, 7, 10, 18, 255);
   SDL_RenderClear(renderer_);
 
-  // A custom dual-channel signal mark: two opposing decks orbit a shared
-  // waveform spine. Every primitive is drawn directly; no external assets.
-  const int cx = 640;
-  const int cy = bootScreen_ == BootScreen::Splash ? 286 : 248;
-  const SDL_Color cyan{34, 211, 238, alpha};
-  const SDL_Color amber{251, 146, 60, alpha};
-  const SDL_Color white{235, 242, 250, alpha};
-  const SDL_Color muted{119, 139, 164, alpha};
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
 
-  for (int i = 0; i < 48; ++i) {
-    const float phase = static_cast<float>(i) * 0.24f + elapsed * 0.7f;
-    const int h = 7 + static_cast<int>((0.5f + 0.5f * std::sin(phase)) * 30.0f);
-    const int x = 410 + i * 10;
-    const SDL_Color c = i < 24 ? cyan : amber;
-    SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, static_cast<Uint8>(alpha * 0.72f));
-    SDL_Rect bar{x, cy - h, 3, h * 2};
-    SDL_RenderFillRect(renderer_, &bar);
-  }
-
-  SDL_SetRenderDrawColor(renderer_, cyan.r, cyan.g, cyan.b, alpha);
-  SDL_RenderDrawLine(renderer_, 390, cy, 890, cy);
-  SDL_SetRenderDrawColor(renderer_, amber.r, amber.g, amber.b, alpha);
-  SDL_RenderDrawLine(renderer_, 390, cy + 4, 890, cy + 4);
-
   if (bootScreen_ == BootScreen::Splash) {
-    drawText("NXDECK", 640, 370, 8, white, 1);
-    drawText("DUAL DECK AUDIO WORKSTATION", 640, 454, 2, muted, 1);
-    drawText("DESIGNED FOR THE SWITCH", 640, 494, 1, muted, 1);
+    // The splash is a standalone brand ident: a vinyl platter and tonearm.
+    // It deliberately does not reuse the start screen's waveform or frame.
+    const int discX = 640;
+    const int discY = 270;
+    fillCircle(discX, discY, 158, SDL_Color{18, 25, 39, alpha});
+    fillCircle(discX, discY, 148, SDL_Color{7, 11, 20, alpha});
+
+    // Fine concentric grooves, rendered as segmented circles.
+    for (int ring = 0; ring < 9; ++ring) {
+      const float radius =  70.0f + static_cast<float>(ring) * 8.0f;
+      const Uint8 a = static_cast<Uint8>(alpha * (0.20f + ring * 0.025f));
+      SDL_SetRenderDrawColor(renderer_, 115, 137, 161, a);
+      for (int seg = 0; seg < 96; ++seg) {
+        const float a0 = static_cast<float>(seg) * 6.2831853f / 96.0f;
+        const float a1 = static_cast<float>(seg + 1) * 6.2831853f / 96.0f;
+        SDL_RenderDrawLine(renderer_,
+            discX + static_cast<int>(std::lround(std::cos(a0) * radius)),
+            discY + static_cast<int>(std::lround(std::sin(a0) * radius)),
+            discX + static_cast<int>(std::lround(std::cos(a1) * radius)),
+            discY + static_cast<int>(std::lround(std::sin(a1) * radius)));
+      }
+    }
+
+    // Split-color center label represents the two independent decks.
+    fillCircle(discX, discY, 56, SDL_Color{34, 211, 238, alpha});
+    fillCircle(discX, discY, 43, SDL_Color{12, 20, 32, alpha});
+    fillCircle(discX, discY, 25, SDL_Color{251, 146, 60, alpha});
+    fillCircle(discX, discY, 7, SDL_Color{235, 242, 250, alpha});
+
+    // Tonearm and counterweight.
+    SDL_SetRenderDrawColor(renderer_, 251, 146, 60, alpha);
+    SDL_RenderDrawLine(renderer_, 812, 132, 812, 174);
+    SDL_RenderDrawLine(renderer_, 812, 153, 766, 205);
+    SDL_RenderDrawLine(renderer_, 766, 205, 735, 300);
+    fillCircle(812, 132, 17, SDL_Color{251, 146, 60, alpha});
+    fillCircle(812, 132, 8, SDL_Color{18, 25, 39, alpha});
+    fillCircle(735, 300, 6, SDL_Color{235, 242, 250, alpha});
+
+    drawText("CHANNEL A", 352, 270, 2, cyan, 1);
+    drawText("CHANNEL B", 928, 270, 2, amber, 1);
+    drawText("AUDIO IN MOTION", 640, 488, 4, white, 1);
+    drawText("DUAL-DECK MIXING SYSTEM", 640, 540, 2, muted, 1);
+    drawText("NINTENDO SWITCH", 640, 582, 1, muted, 1);
   } else {
-    // Framed start screen with restrained technical ornament and a live pulse.
+    // Start screen has its own framed waveform identity and explicit action.
+    const int cx = 640;
+    const int cy = 248;
+    for (int i = 0; i < 48; ++i) {
+      const float phase = static_cast<float>(i) * 0.24f + elapsed * 0.7f;
+      const int h = 7 + static_cast<int>((0.5f + 0.5f * std::sin(phase)) * 30.0f);
+      const int x = 410 + i * 10;
+      const SDL_Color c = i < 24 ? cyan : amber;
+      SDL_SetRenderDrawColor(renderer_, c.r, c.g, c.b, static_cast<Uint8>(alpha * 0.72f));
+      SDL_Rect bar{x, cy - h, 3, h * 2};
+      SDL_RenderFillRect(renderer_, &bar);
+    }
+
+    SDL_SetRenderDrawColor(renderer_, cyan.r, cyan.g, cyan.b, alpha);
+    SDL_RenderDrawLine(renderer_, 390, cy, 890, cy);
+    SDL_SetRenderDrawColor(renderer_, amber.r, amber.g, amber.b, alpha);
+    SDL_RenderDrawLine(renderer_, 390, cy + 4, 890, cy + 4);
+
     SDL_Rect frame{116, 78, 1048, 564};
     SDL_SetRenderDrawColor(renderer_, cyan.r, cyan.g, cyan.b, static_cast<Uint8>(alpha * 0.50f));
     SDL_RenderDrawRect(renderer_, &frame);
