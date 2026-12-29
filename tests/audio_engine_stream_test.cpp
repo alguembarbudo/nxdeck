@@ -134,6 +134,10 @@ void testAudioEngineRendersIncrementalStream() {
   engine.reapStreamSessions();  // promotes the prebuffered replacement
   std::array<float, 16> seekOutput{};
   engine.render(seekOutput.data(), 8);  // callback performs the session swap
+  assert(!engine.streamPlaying(0));  // seek from EOF preserves the stopped state
+  assert(engine.playStream(0));
+  seekOutput.fill(0.0f);
+  engine.render(seekOutput.data(), 8);
   constexpr std::uint32_t kSeekFrame = 3136;  // 65.33 ms clamped before EOF
   for (std::uint32_t i = 0; i < 8; ++i) {
     const float expectedL = static_cast<float>(leftSample(kSeekFrame + i)) / 32768.0f * 1.4f;
