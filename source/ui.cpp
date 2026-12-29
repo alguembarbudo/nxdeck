@@ -434,12 +434,16 @@ void App::processController() {
   if (k & HidNpadButton_L) togglePlayback(0);
   if (k & HidNpadButton_R) togglePlayback(1);
   if (k & HidNpadButton_ZL) {
-    if (audio_.streamSelected(0)) setStatus("CUE/SEEK NOT YET AVAILABLE IN STREAM MODE");
-    else a.cue();
+    if (audio_.streamSelected(0)) {
+      if (audio_.cueStream(0)) setStatus("STREAM CUE A: PREBUFFERING");
+      else setStatus("STREAM CUE A NOT SET OR SEEK BUSY");
+    } else a.cue();
   }
   if (k & HidNpadButton_ZR) {
-    if (audio_.streamSelected(1)) setStatus("CUE/SEEK NOT YET AVAILABLE IN STREAM MODE");
-    else b.cue();
+    if (audio_.streamSelected(1)) {
+      if (audio_.cueStream(1)) setStatus("STREAM CUE B: PREBUFFERING");
+      else setStatus("STREAM CUE B NOT SET OR SEEK BUSY");
+    } else b.cue();
   }
   if (k & HidNpadButton_Y) syncDeck(activeDeck_);
   if (k & HidNpadButton_B) {
