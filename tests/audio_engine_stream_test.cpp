@@ -143,6 +143,10 @@ void testAudioEngineRendersIncrementalStream() {
   }
   assert(std::fabs(engine.streamPositionSeconds(0) -
                    static_cast<double>(kSeekFrame + 8) / kSampleRate) < 1.0e-6);
+  assert(engine.setStreamCue(0));
+  assert(engine.streamCueSet(0));
+  assert(std::fabs(engine.streamCueSeconds(0) -
+                   static_cast<double>(kSeekFrame + 8) / kSampleRate) < 1.0e-6);
 
   assert(engine.unloadStream(0));
   std::array<float, 16> tail{};

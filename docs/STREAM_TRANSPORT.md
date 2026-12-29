@@ -1,6 +1,6 @@
 # Incremental Stream Transport
 
-Status: decoder frame-offset primitive and staged deck seek are implemented in the branch; CUE and loop are not yet exposed. This document remains the design contract for Issue #5.
+Status: decoder frame-offset primitive, staged deck seek, and stored CUE/return are implemented in the branch; loop is not yet exposed. This document remains the design contract for Issue #5.
 
 ## Constraints
 
