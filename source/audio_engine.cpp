@@ -92,6 +92,7 @@ bool AudioEngine::loadStream(int deckIndex, const std::string& path) {
     return false;
   }
   streamTitles_[deckIndex] = session->title();
+  streamPaths_[deckIndex] = path;
   streamDurations_[deckIndex] = 0.0;
   streamOwners_[deckIndex][slot] = std::move(session);
 
@@ -141,14 +142,114 @@ bool AudioEngine::pauseStream(int deckIndex) {
   return queueStreamCommand(deckIndex, AudioCommandType::Pause);
 }
 
+bool AudioEngine::seekStream(int deckIndex, double targetSeconds) {
+  if (deckIndex < 0 || deckIndex > 1 ||
+      !streamRequested_[deckIndex].load(std::memory_order_acquire) ||
+      pendingSeekGenerations_[deckIndex] != 0 || streamPaths_[deckIndex].empty() ||
+      !std::isfinite(targetSeconds) || targetSeconds < 0.0) {
+    return false;
+  }
+
+  reapStreamSessions();
+  const double duration = streamDurationSeconds(deckIndex);
+  if (duration > 0.0) targetSeconds = std::min(targetSeconds, std::max(0.0, duration - 0.02));
+  const std::uint64_t targetFrame = static_cast<std::uint64_t>(
+      std::llround(targetSeconds * static_cast<double>(kSampleRate)));
+
+  std::unique_ptr<TrackSession> replacement(new (std::nothrow) TrackSession());
+  if (!replacement) return false;
+  std::uint64_t generation = nextStreamGeneration_[deckIndex]++;
+  if (generation == 0) generation = nextStreamGeneration_[deckIndex]++;
+  if (generation == 0 || !replacement->start(streamPaths_[deckIndex], generation, targetFrame)) {
+    replacement->requestCancel();
+    replacement->wait();
+    return false;
+  }
+
+  const std::uint16_t slot = streamRegistry_[deckIndex].publish(replacement.get(), generation);
+  if (slot == AudioSessionRegistry<TrackSession, kStreamSessionCapacity>::kInvalidSlot ||
+      streamOwners_[deckIndex][slot]) {
+    if (slot != AudioSessionRegistry<TrackSession, kStreamSessionCapacity>::kInvalidSlot)
+      streamRegistry_[deckIndex].discardUnqueued(slot, generation);
+    replacement->requestCancel();
+    replacement->wait();
+    return false;
+  }
+
+  streamOwners_[deckIndex][slot] = std::move(replacement);
+  pendingSeekSlots_[deckIndex] = slot;
+  pendingSeekGenerations_[deckIndex] = generation;
+  pendingSeekFrames_[deckIndex] = targetFrame;
+  pendingSeekPlaying_[deckIndex] = streamPlaying(deckIndex);
+  return true;
+}
+
 bool AudioEngine::unloadStream(int deckIndex) {
   if (!queueStreamCommand(deckIndex, AudioCommandType::UnloadSession)) return false;
   streamRequested_[deckIndex].store(false, std::memory_order_release);
   requestedStreamGeneration_[deckIndex] = 0;
+  streamPaths_[deckIndex].clear();
+  if (pendingSeekGenerations_[deckIndex] != 0) {
+    const auto slot = pendingSeekSlots_[deckIndex];
+    const auto generation = pendingSeekGenerations_[deckIndex];
+    TrackSession* discarded = streamRegistry_[deckIndex].discardUnqueued(slot, generation);
+    if (discarded != nullptr && streamOwners_[deckIndex][slot]) {
+      streamOwners_[deckIndex][slot]->requestCancel();
+      streamOwners_[deckIndex][slot]->wait();
+      streamOwners_[deckIndex][slot].reset();
+    }
+    pendingSeekSlots_[deckIndex] = AudioSessionRegistry<TrackSession, kStreamSessionCapacity>::kInvalidSlot;
+    pendingSeekGenerations_[deckIndex] = 0;
+  }
   return true;
 }
 
 void AudioEngine::reapStreamSessions() {
+  // Promote a staged seek only after enough PCM is ready. The active session
+  // remains untouched while the replacement worker decodes in the background.
+  constexpr std::size_t kSeekPrebufferFrames = 4096;
+  for (int deckIndex = 0; deckIndex < 2; ++deckIndex) {
+    const std::uint64_t pendingGeneration = pendingSeekGenerations_[deckIndex];
+    if (pendingGeneration == 0) continue;
+    const std::uint16_t pendingSlot = pendingSeekSlots_[deckIndex];
+    auto& pendingOwner = streamOwners_[deckIndex][pendingSlot];
+    if (!pendingOwner || pendingOwner->generation() != pendingGeneration) {
+      pendingSeekGenerations_[deckIndex] = 0;
+      pendingSeekSlots_[deckIndex] = AudioSessionRegistry<TrackSession, kStreamSessionCapacity>::kInvalidSlot;
+      continue;
+    }
+
+    const std::size_t buffered = pendingOwner->pcm().readableFrames();
+    const bool ready = buffered >= kSeekPrebufferFrames ||
+        (pendingOwner->workerDone() && pendingOwner->result().ok && buffered > 0);
+    if (pendingOwner->workerDone() && !pendingOwner->result().ok) {
+      TrackSession* discarded = streamRegistry_[deckIndex].discardUnqueued(pendingSlot, pendingGeneration);
+      if (discarded == pendingOwner.get()) {
+        pendingOwner->requestCancel();
+        pendingOwner->wait();
+        pendingOwner.reset();
+      }
+      pendingSeekGenerations_[deckIndex] = 0;
+      pendingSeekSlots_[deckIndex] = AudioSessionRegistry<TrackSession, kStreamSessionCapacity>::kInvalidSlot;
+      continue;
+    }
+    if (!ready || streamCommands_[deckIndex].writable() == 0) continue;
+
+    AudioCommand replace{};
+    replace.type = AudioCommandType::LoadSession;
+    replace.sessionSlot = pendingSlot;
+    replace.generation = pendingGeneration;
+    replace.frame = pendingSeekFrames_[deckIndex];
+    replace.flags = pendingSeekPlaying_[deckIndex] ? kAudioCommandFlagStartPlaying : 0;
+    if (!streamCommands_[deckIndex].tryWrite(replace)) continue;
+
+    requestedStreamGeneration_[deckIndex] = pendingGeneration;
+    streamTitles_[deckIndex] = pendingOwner->title();
+    streamDurations_[deckIndex] = pendingOwner->durationSeconds();
+    pendingSeekGenerations_[deckIndex] = 0;
+    pendingSeekSlots_[deckIndex] = AudioSessionRegistry<TrackSession, kStreamSessionCapacity>::kInvalidSlot;
+  }
+
   // Control/UI thread only. A retired session may still have a decoder worker
   // blocked on a full ring; its destructor cancels and joins here, never in
   // render() or the SDL callback.
