@@ -1,12 +1,12 @@
 # Incremental Stream Transport
 
-Status: decoder frame-offset primitive implemented; deck seek, cue and loop are not yet exposed. This document remains the design contract for Issue #5.
+Status: decoder frame-offset primitive and staged deck seek are implemented in the branch; CUE and loop are not yet exposed. This document remains the design contract for Issue #5.
 
 ## Constraints
 
 The current STREAM path is a bounded single-producer/single-consumer PCM ring. The decoder worker owns FFmpeg and writes the ring; the SDL audio callback owns the renderer and reads it. The callback must not call FFmpeg, join a worker, allocate, take a control mutex, or release a session owner. Resetting a live ring from the consumer side is invalid because it races the worker's producer index.
 
-A LoadSession replacement now carries the absolute 48 kHz source frame in command.frame and the desired playing state in kAudioCommandFlagStartPlaying. The callback applies both at the same boundary where it switches registry slots. Renderer position telemetry is absolute (baseFrame + frames rendered after replacement), so a future seek does not make the playhead jump back to zero. This is the callback-side primitive only; the control side must still stage and prebuffer the replacement before enqueueing the command.
+A LoadSession replacement now carries the absolute 48 kHz source frame in command.frame and the desired playing state in kAudioCommandFlagStartPlaying. The callback applies both at the same boundary where it switches registry slots. Renderer position telemetry is absolute (baseFrame + frames rendered after replacement), so a future seek does not make the playhead jump back to zero. The AudioEngine now stages a fresh TrackSession on the control/UI thread, keeps the current session live during decode, and promotes the replacement only after 4096 frames (~85 ms) are buffered or a short file reaches clean EOF. The callback receives the absolute target frame and desired play state in one LoadSession command. Deck -10s/+10s buttons now route through this safe staged seek in STREAM mode.
 
 ## Seek and cue: replacement session, not ring rewind
 
@@ -26,6 +26,12 @@ Cue is a stored output-frame offset per deck, control-thread/UI-owned. SET CUE u
 ## Loop
 
 A loop is a start/end output-frame range. It cannot be implemented by resetting the SPSC ring from the callback or by waiting for the worker at loop end. The first implementation should use a worker-managed loop handoff: decode/prebuffer the loop start into a replacement session before the current session reaches loop end, then switch at a callback boundary. If prebuffer misses, fail open by continuing playback and surface a loop-missed status rather than blocking or emitting a callback stall. A later implementation may use a second bounded ring for seamless overlap, but memory and worker scheduling must be measured.
+
+## Implemented seek path
+
+`AudioEngine::seekStream(deck, seconds)` validates the request, clamps it just before known EOF, starts a new generation with the exact output-frame offset, and stores it as a pending replacement. The UI loop polls the worker and only enqueues the replacement after the prebuffer threshold is met. The previous active session continues playing throughout this wait. Failed pending decodes are discarded off-callback; a busy pending seek is rejected rather than stacking generations. `-10s` and `+10s` deck controls are enabled for STREAM mode in both compact and handheld layouts. A host integration regression seeks a synthetic WAV near its end, verifies sample identity at the requested frame, and checks that absolute position telemetry is retained.
+
+The current seek still linearly decodes from file start to the requested frame. Very large jumps can therefore take noticeable time; the active deck stays uninterrupted while it waits. Indexed/timestamp seeking is the next decoder optimization.
 
 ## Host acceptance before Switch test
 
