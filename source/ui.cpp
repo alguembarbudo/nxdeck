@@ -1114,8 +1114,11 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     SDL_Rect syncR{x + 218, ty, 78, th};
     SDL_Rect backR{x + 300, ty, 56, th};
     SDL_Rect fwdR{x + 360, ty, 56, th};
-    if (hit(cueR, has && !streaming)) {
-      d.cue();
+    if (hit(cueR, has)) {
+      if (streaming) {
+        if (audio_.cueStream(idx)) setStatus("STREAM CUE: PREBUFFERING");
+        else setStatus("STREAM CUE NOT SET OR SEEK BUSY");
+      } else d.cue();
       pointer_.pressed = false;
     }
     if (hit(playR, has)) {
@@ -1148,7 +1151,7 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
       } else d.nudgeSeek(10.0);
       pointer_.pressed = false;
     }
-    drawButton(cueR, "CUE", kCueBg, kCueFg, 2, has && !streaming);
+    drawButton(cueR, "CUE", kCueBg, kCueFg, 2, has);
     drawButton(playR, playing ? "PAUSE" : "PLAY", playing ? kGreen : kPlayBg,
                playing ? kOnGreen : kGreen, 2, has);
     drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 2, has && !streaming);
@@ -1172,12 +1175,18 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     drawText(streaming ? "CUE DISABLED" : (std::string("CUE ") + formatTime(d.cuePointSeconds())), x, y + 272, 2,
              has ? kText : kTextFaint, 0, 280);
     SDL_Rect setCueR{x + 300, y + 262, 116, 34};
-    if (hit(setCueR, has && !streaming)) {
-      d.setCuePointHere();
+    if (hit(setCueR, has)) {
+      if (streaming) {
+        if (audio_.setStreamCue(idx))
+          setStatus(std::string("STREAM CUE ") + (idx == 0 ? "A" : "B") + " = " +
+                    formatTime(audio_.streamCueSeconds(idx)));
+      } else {
+        d.setCuePointHere();
+        setStatus(std::string("CUE ") + (idx == 0 ? "A" : "B") + " = " + formatTime(d.cuePointSeconds()));
+      }
       pointer_.pressed = false;
-      setStatus(std::string("CUE ") + (idx == 0 ? "A" : "B") + " = " + formatTime(d.cuePointSeconds()));
     }
-    drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has && !streaming);
+    drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has);
 
     // BPM fix + loop
     SDL_Rect halfR{x, y + 316, 72, 30};
@@ -1227,8 +1236,11 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   SDL_Rect cueR{x, ty, 150, th};
   SDL_Rect playR{x + 164, ty, 250, th};
   SDL_Rect syncR{x + 428, ty, 170, th};
-  if (hit(cueR, has && !streaming)) {
-    d.cue();
+  if (hit(cueR, has)) {
+    if (streaming) {
+      if (audio_.cueStream(idx)) setStatus("STREAM CUE: PREBUFFERING");
+      else setStatus("STREAM CUE NOT SET OR SEEK BUSY");
+    } else d.cue();
     pointer_.pressed = false;
   }
   if (hit(playR, has)) {
@@ -1244,7 +1256,7 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     syncDeck(idx);
     pointer_.pressed = false;
   }
-  drawButton(cueR, "CUE", kCueBg, kCueFg, 3, has && !streaming);
+  drawButton(cueR, "CUE", kCueBg, kCueFg, 3, has);
   drawButton(playR, playing ? "PAUSE" : "PLAY", playing ? kGreen : kPlayBg,
              playing ? kOnGreen : kGreen, 3, has);
   drawButton(syncR, "SYNC", kIndigoBg, kIndigoFg, 3, has && !streaming);
@@ -1271,10 +1283,16 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     } else d.nudgeSeek(10.0);
     pointer_.pressed = false;
   }
-  if (hit(setCueR, has && !streaming)) {
-    d.setCuePointHere();
+  if (hit(setCueR, has)) {
+    if (streaming) {
+      if (audio_.setStreamCue(idx))
+        setStatus(std::string("STREAM CUE ") + (idx == 0 ? "A" : "B") + " = " +
+                  formatTime(audio_.streamCueSeconds(idx)));
+    } else {
+      d.setCuePointHere();
+      setStatus(std::string("CUE ") + (idx == 0 ? "A" : "B") + " = " + formatTime(d.cuePointSeconds()));
+    }
     pointer_.pressed = false;
-    setStatus(std::string("CUE ") + (idx == 0 ? "A" : "B") + " = " + formatTime(d.cuePointSeconds()));
   }
   if (hit(loopR, has && !streaming)) {
     d.toggleLoop4();
@@ -1283,7 +1301,7 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   }
   drawButton(backR, "-10s", kPanelHi, kText, 2, has);
   drawButton(fwdR, "+10s", kPanelHi, kText, 2, has);
-  drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has && !streaming);
+  drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has);
   drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has && !streaming);
 
   drawText("PITCH", x, y + 442, 2, kTextDim);
