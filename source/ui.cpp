@@ -1132,12 +1132,20 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
       syncDeck(idx);
       pointer_.pressed = false;
     }
-    if (hit(backR, has && !streaming)) {
-      d.nudgeSeek(-10.0);
+    if (hit(backR, has)) {
+      if (streaming) {
+        if (audio_.seekStream(idx, std::max(0.0, audio_.streamPositionSeconds(idx) - 10.0)))
+          setStatus(std::string("DECK ") + (idx == 0 ? "A" : "B") + " SEEK: PREBUFFERING");
+        else setStatus("STREAM SEEK BUSY OR FAILED");
+      } else d.nudgeSeek(-10.0);
       pointer_.pressed = false;
     }
-    if (hit(fwdR, has && !streaming)) {
-      d.nudgeSeek(10.0);
+    if (hit(fwdR, has)) {
+      if (streaming) {
+        if (audio_.seekStream(idx, audio_.streamPositionSeconds(idx) + 10.0))
+          setStatus(std::string("DECK ") + (idx == 0 ? "A" : "B") + " SEEK: PREBUFFERING");
+        else setStatus("STREAM SEEK BUSY OR FAILED");
+      } else d.nudgeSeek(10.0);
       pointer_.pressed = false;
     }
     drawButton(cueR, "CUE", kCueBg, kCueFg, 2, has && !streaming);
@@ -1247,12 +1255,20 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
   SDL_Rect fwdR{x + 144, sy, 136, sh};
   SDL_Rect setCueR{x + 288, sy, 160, sh};
   SDL_Rect loopR{x + 456, sy, 142, sh};
-  if (hit(backR, has && !streaming)) {
-    d.nudgeSeek(-10.0);
+  if (hit(backR, has)) {
+    if (streaming) {
+      if (audio_.seekStream(idx, std::max(0.0, audio_.streamPositionSeconds(idx) - 10.0)))
+        setStatus(std::string("DECK ") + (idx == 0 ? "A" : "B") + " SEEK: PREBUFFERING");
+      else setStatus("STREAM SEEK BUSY OR FAILED");
+    } else d.nudgeSeek(-10.0);
     pointer_.pressed = false;
   }
-  if (hit(fwdR, has && !streaming)) {
-    d.nudgeSeek(10.0);
+  if (hit(fwdR, has)) {
+    if (streaming) {
+      if (audio_.seekStream(idx, audio_.streamPositionSeconds(idx) + 10.0))
+        setStatus(std::string("DECK ") + (idx == 0 ? "A" : "B") + " SEEK: PREBUFFERING");
+      else setStatus("STREAM SEEK BUSY OR FAILED");
+    } else d.nudgeSeek(10.0);
     pointer_.pressed = false;
   }
   if (hit(setCueR, has && !streaming)) {
@@ -1265,8 +1281,8 @@ void App::drawDeckPanel(int idx, const SDL_Rect& r, bool hh) {
     loopOn = d.loopEnabled();
     pointer_.pressed = false;
   }
-  drawButton(backR, "-10s", kPanelHi, kText, 2, has && !streaming);
-  drawButton(fwdR, "+10s", kPanelHi, kText, 2, has && !streaming);
+  drawButton(backR, "-10s", kPanelHi, kText, 2, has);
+  drawButton(fwdR, "+10s", kPanelHi, kText, 2, has);
   drawButton(setCueR, "SET CUE", kPanelHi, kYellow, 2, has && !streaming);
   drawButton(loopR, "LOOP 4", loopOn ? kYellow : kPanelHi, loopOn ? kOnYellow : kTextDim, 2, has && !streaming);
 
