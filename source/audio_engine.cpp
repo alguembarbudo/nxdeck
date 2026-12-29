@@ -184,11 +184,36 @@ bool AudioEngine::seekStream(int deckIndex, double targetSeconds) {
   return true;
 }
 
+bool AudioEngine::setStreamCue(int deckIndex) {
+  if (deckIndex < 0 || deckIndex > 1 ||
+      !streamRequested_[deckIndex].load(std::memory_order_acquire)) return false;
+  streamCueFrames_[deckIndex] = static_cast<std::uint64_t>(
+      std::llround(std::max(0.0, streamPositionSeconds(deckIndex)) * kSampleRate));
+  streamCueSet_[deckIndex] = true;
+  return true;
+}
+
+bool AudioEngine::cueStream(int deckIndex) {
+  if (deckIndex < 0 || deckIndex > 1 || !streamCueSet_[deckIndex]) return false;
+  return seekStream(deckIndex, static_cast<double>(streamCueFrames_[deckIndex]) / kSampleRate);
+}
+
+bool AudioEngine::streamCueSet(int deckIndex) const noexcept {
+  return deckIndex >= 0 && deckIndex < 2 && streamCueSet_[deckIndex];
+}
+
+double AudioEngine::streamCueSeconds(int deckIndex) const noexcept {
+  if (deckIndex < 0 || deckIndex > 1 || !streamCueSet_[deckIndex]) return 0.0;
+  return static_cast<double>(streamCueFrames_[deckIndex]) / kSampleRate;
+}
+
 bool AudioEngine::unloadStream(int deckIndex) {
   if (!queueStreamCommand(deckIndex, AudioCommandType::UnloadSession)) return false;
   streamRequested_[deckIndex].store(false, std::memory_order_release);
   requestedStreamGeneration_[deckIndex] = 0;
   streamPaths_[deckIndex].clear();
+  streamCueFrames_[deckIndex] = 0;
+  streamCueSet_[deckIndex] = false;
   if (pendingSeekGenerations_[deckIndex] != 0) {
     const auto slot = pendingSeekSlots_[deckIndex];
     const auto generation = pendingSeekGenerations_[deckIndex];

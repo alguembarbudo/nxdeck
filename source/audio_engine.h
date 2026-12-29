@@ -44,6 +44,10 @@ class AudioEngine {
   // Starts a replacement decoder asynchronously. The current stream keeps
   // playing until the new session has prebuffered and is swapped by callback.
   bool seekStream(int deckIndex, double targetSeconds);
+  bool setStreamCue(int deckIndex);
+  bool cueStream(int deckIndex);
+  bool streamCueSet(int deckIndex) const noexcept;
+  double streamCueSeconds(int deckIndex) const noexcept;
   bool unloadStream(int deckIndex);
   void reapStreamSessions();
   std::size_t streamBufferedFrames(int deckIndex) const noexcept;
@@ -90,6 +94,8 @@ class AudioEngine {
   std::uint64_t pendingSeekGenerations_[2] = {0, 0};
   std::uint64_t pendingSeekFrames_[2] = {0, 0};
   bool pendingSeekPlaying_[2] = {false, false};
+  std::uint64_t streamCueFrames_[2] = {0, 0};
+  bool streamCueSet_[2] = {false, false};
   std::atomic<bool> streamRequested_[2] = {false, false};
 
   std::atomic<float> xfade_{0.0f};
