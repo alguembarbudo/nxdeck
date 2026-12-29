@@ -152,6 +152,9 @@ void testAudioEngineRendersIncrementalStream() {
   assert(std::fabs(engine.streamCueSeconds(0) -
                    static_cast<double>(kSeekFrame + 8) / kSampleRate) < 1.0e-6);
 
+  // A pending replacement can be cancelled safely by unload before the
+  // callback ever sees its registry slot; worker join stays on control side.
+  assert(engine.seekStream(0, 0.01));
   assert(engine.unloadStream(0));
   std::array<float, 16> tail{};
   engine.render(tail.data(), 8);
