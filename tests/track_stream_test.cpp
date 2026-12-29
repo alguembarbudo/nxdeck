@@ -115,6 +115,37 @@ void testIncrementalDecodeAndBackpressure() {
   assert(session.pcm().finished());
 }
 
+void testExactOutputFrameStartOffset() {
+  assert(createWaveFile());
+  constexpr std::uint32_t kStartFrame = 12345;
+  nx::TrackSession session;
+  assert(session.start(kWavePath, 23, kStartFrame));
+  assert(session.startFrame() == kStartFrame);
+
+  std::uint32_t received = 0;
+  bool samplesMatch = true;
+  std::array<nx::PcmFrame, 512> block{};
+  while (!session.pcm().finished()) {
+    const nx::PcmPullResult pulled = session.pcm().pull(block.data(), block.size());
+    for (std::size_t i = 0; i < pulled.framesRead; ++i) {
+      const std::uint32_t expectedFrame = kStartFrame + received;
+      if (expectedFrame >= kFrameCount ||
+          block[i].left != expectedLeft(expectedFrame) ||
+          block[i].right != expectedRight(expectedFrame)) {
+        samplesMatch = false;
+      }
+      ++received;
+    }
+    if (pulled.framesRead == 0) std::this_thread::yield();
+  }
+
+  assert(session.wait());
+  assert(session.result().ok);
+  assert(samplesMatch);
+  assert(received == kFrameCount - kStartFrame);
+  std::remove(kWavePath);
+}
+
 void testCancelWhileRingIsFull() {
   assert(createWaveFile());
   nx::TrackSession session;
@@ -144,8 +175,9 @@ void testCancelWhileRingIsFull() {
 int main() {
   assert(SDL_Init(0) == 0);
   testIncrementalDecodeAndBackpressure();
+  testExactOutputFrameStartOffset();
   testCancelWhileRingIsFull();
   SDL_Quit();
-  std::puts("track_session_test: decode, back-pressure and cancellation passed");
+  std::puts("track_session_test: decode, exact frame offset, back-pressure and cancellation passed");
   return 0;
 }

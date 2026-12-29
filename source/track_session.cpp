@@ -12,7 +12,7 @@ TrackSession::~TrackSession() {
   wait();
 }
 
-bool TrackSession::start(std::string path, std::uint64_t generation) {
+bool TrackSession::start(std::string path, std::uint64_t generation, std::uint64_t startFrame) {
   if (worker_ != nullptr || state() != TrackSessionState::Idle || path.empty() || generation == 0) {
     return false;
   }
@@ -22,6 +22,7 @@ bool TrackSession::start(std::string path, std::uint64_t generation) {
   if (title_.empty()) title_ = "UNTITLED";
   durationMilliseconds_.store(0, std::memory_order_release);
   generation_ = generation;
+  startFrame_ = startFrame;
   cancel_.store(0, std::memory_order_release);
   state_.store(static_cast<std::uint32_t>(TrackSessionState::Starting), std::memory_order_release);
 
@@ -64,7 +65,7 @@ int SDLCALL TrackSession::workerEntry(void* userdata) {
 
 int TrackSession::runWorker() {
   state_.store(static_cast<std::uint32_t>(TrackSessionState::Running), std::memory_order_release);
-  result_ = decodeFileToPcmStream(path_, pcm_, &cancel_, &durationMilliseconds_);
+  result_ = decodeFileToPcmStream(path_, pcm_, &cancel_, &durationMilliseconds_, startFrame_);
 
   TrackSessionState finalState = TrackSessionState::Failed;
   if (result_.cancelled) {

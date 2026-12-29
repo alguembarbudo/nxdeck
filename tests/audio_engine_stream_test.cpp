@@ -123,6 +123,38 @@ void testAudioEngineRendersIncrementalStream() {
   assert(engine.streamDurationSeconds(0) > 0.08);  // retained after reaping
   assert(engine.streamSelected(0));  // EOF holds the streamed selection; no legacy fallback.
 
+  // Seek stages a replacement decoder and leaves the active transport intact
+  // until the replacement has enough PCM (or clean EOF for this short WAV).
+  assert(engine.seekStream(0, 0.03));
+  for (int attempt = 0; attempt < 3000 && engine.streamBufferedFrames(0) == 0; ++attempt) {
+    engine.reapStreamSessions();
+    SDL_Delay(1);
+  }
+  assert(engine.streamBufferedFrames(0) > 0);
+  engine.reapStreamSessions();  // promotes the prebuffered replacement
+  std::array<float, 16> seekOutput{};
+  engine.render(seekOutput.data(), 8);  // callback performs the session swap
+  assert(!engine.streamPlaying(0));  // seek from EOF preserves the stopped state
+  assert(engine.playStream(0));
+  seekOutput.fill(0.0f);
+  engine.render(seekOutput.data(), 8);
+  constexpr std::uint32_t kSeekFrame = 3136;  // 65.33 ms clamped before EOF
+  for (std::uint32_t i = 0; i < 8; ++i) {
+    const float expectedL = static_cast<float>(leftSample(kSeekFrame + i)) / 32768.0f * 1.4f;
+    const float expectedR = static_cast<float>(rightSample(kSeekFrame + i)) / 32768.0f * 1.4f;
+    assert(near(seekOutput[static_cast<std::size_t>(i) * 2], expectedL));
+    assert(near(seekOutput[static_cast<std::size_t>(i) * 2 + 1], expectedR));
+  }
+  assert(std::fabs(engine.streamPositionSeconds(0) -
+                   static_cast<double>(kSeekFrame + 8) / kSampleRate) < 1.0e-6);
+  assert(engine.setStreamCue(0));
+  assert(engine.streamCueSet(0));
+  assert(std::fabs(engine.streamCueSeconds(0) -
+                   static_cast<double>(kSeekFrame + 8) / kSampleRate) < 1.0e-6);
+
+  // A pending replacement can be cancelled safely by unload before the
+  // callback ever sees its registry slot; worker join stays on control side.
+  assert(engine.seekStream(0, 0.01));
   assert(engine.unloadStream(0));
   std::array<float, 16> tail{};
   engine.render(tail.data(), 8);

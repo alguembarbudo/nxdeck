@@ -161,7 +161,8 @@ struct ChannelLayoutHandle {
 StreamDecodeResult decodeFileToPcmStream(const std::string& path,
                                          PcmStreamBuffer<>& output,
                                          const std::atomic<std::uint32_t>* cancel,
-                                         std::atomic<std::uint32_t>* durationMilliseconds) {
+                                         std::atomic<std::uint32_t>* durationMilliseconds,
+                                         std::uint64_t startFrame) {
   StreamDecodeResult result;
   result.title = displayTitleFromPath(path);
 
@@ -283,8 +284,21 @@ StreamDecodeResult decodeFileToPcmStream(const std::string& path,
   std::vector<PcmFrame> converted;
   std::string decodeError;
   bool stopped = false;
+  std::uint64_t decodedOutputFrames = 0;
 
+  // Trim in normalized 48 kHz output frames. This is sample-exact for every
+  // codec and avoids timestamp/preroll ambiguity; indexed seeking can optimize
+  // the scan later without changing the public frame-offset contract.
   auto publishFrames = [&](const PcmFrame* frames, std::size_t count) -> bool {
+    const std::uint64_t remainingToSkip =
+        decodedOutputFrames < startFrame ? startFrame - decodedOutputFrames : 0;
+    const std::size_t skip = static_cast<std::size_t>(
+        std::min<std::uint64_t>(remainingToSkip, static_cast<std::uint64_t>(count)));
+    decodedOutputFrames += count;
+    if (skip == count) return true;
+
+    frames += skip;
+    count -= skip;
     std::size_t offset = 0;
     while (offset < count) {
       if (isCancelled(cancel)) {
@@ -412,8 +426,9 @@ StreamDecodeResult decodeFileToPcmStream(const std::string& path,
     result.ok = true;
   }
 
-  if (result.durationSeconds <= 0.0 && result.framesDecoded > 0) {
-    result.durationSeconds = static_cast<double>(result.framesDecoded) / kOutputSampleRate;
+  if (result.durationSeconds <= 0.0 && decodedOutputFrames > 0) {
+    // Include the worker-discarded prefix when estimating total duration.
+    result.durationSeconds = static_cast<double>(decodedOutputFrames) / kOutputSampleRate;
   }
   if (durationMilliseconds != nullptr && durationMilliseconds->load(std::memory_order_acquire) == 0 &&
       result.durationSeconds > 0.0) {

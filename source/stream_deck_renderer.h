@@ -47,9 +47,12 @@ class StreamDeckRenderer {
         activeSlot_ = command.sessionSlot;
         activeGeneration_ = command.generation;
         selected_ = true;
-        playing_ = false;
+        // Replacement can resume at the same callback boundary as the swap.
+        // The command carries the absolute 48 kHz source frame and desired
+        // play state; no separate Play command can race ahead of the load.
+        playing_ = (command.flags & kAudioCommandFlagStartPlaying) != 0;
         endedSnapshot_.store(0, std::memory_order_release);
-        resetStreamState(true);
+        resetStreamState(true, command.frame);
 
         if (hadPrevious) {
           registry.acknowledgeRetired(oldSlot, oldGeneration);
@@ -156,8 +159,9 @@ class StreamDeckRenderer {
       phase_ = nextPosition - static_cast<double>(consumedFrames);
       done += count;
       playedFrames_ += static_cast<double>(count) * rate;
+      const double absoluteFrame = static_cast<double>(baseFrame_) + playedFrames_;
       positionFrames_.store(static_cast<std::uint32_t>(
-          std::min<double>(playedFrames_, 4294967294.0)), std::memory_order_release);
+          std::min<double>(absoluteFrame, 4294967294.0)), std::memory_order_release);
 
       const bool eof = pulled.endOfStream || activeSession_->pcm().finished();
       if (eof) {
@@ -180,11 +184,15 @@ class StreamDeckRenderer {
   std::uint64_t activeGeneration() const noexcept { return activeGeneration_; }
 
  private:
-  void resetStreamState(bool resetPosition) noexcept {
+  void resetStreamState(bool resetPosition, std::uint64_t baseFrame = 0) noexcept {
     carryCount_ = 0;
     phase_ = 0.0;
     playedFrames_ = 0.0;
-    if (resetPosition) positionFrames_.store(0, std::memory_order_release);
+    baseFrame_ = baseFrame;
+    if (resetPosition) {
+      positionFrames_.store(static_cast<std::uint32_t>(
+          std::min<std::uint64_t>(baseFrame_, 4294967294ull)), std::memory_order_release);
+    }
     lowL_.reset(); lowR_.reset();
     midL_.reset(); midR_.reset();
     highL_.reset(); highR_.reset();
@@ -240,6 +248,7 @@ class StreamDeckRenderer {
   std::size_t carryCount_ = 0;
   double phase_ = 0.0;
   double playedFrames_ = 0.0;
+  std::uint64_t baseFrame_ = 0;
   std::atomic<std::uint32_t> positionFrames_{0};
   std::atomic<std::uint32_t> playingSnapshot_{0};
   std::atomic<std::uint32_t> endedSnapshot_{0};

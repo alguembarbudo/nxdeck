@@ -143,6 +143,7 @@ void testReplacementAcknowledgesOldSessionAndRejectsStaleCommands() {
   loadFirst.type = nx::AudioCommandType::LoadSession;
   loadFirst.sessionSlot = firstSlot;
   loadFirst.generation = 100;
+  loadFirst.flags = nx::kAudioCommandFlagStartPlaying;
   assert(commands.tryWrite(loadFirst));
   renderer.processCommands(registry, commands);
   assert(renderer.hasSession());
@@ -151,6 +152,8 @@ void testReplacementAcknowledgesOldSessionAndRejectsStaleCommands() {
   loadSecond.type = nx::AudioCommandType::LoadSession;
   loadSecond.sessionSlot = secondSlot;
   loadSecond.generation = 101;
+  loadSecond.frame = 96000;  // two seconds into the canonical 48 kHz stream
+  loadSecond.flags = nx::kAudioCommandFlagStartPlaying;
   assert(commands.tryWrite(loadSecond));
 
   nx::AudioCommand stalePause{};
@@ -161,7 +164,8 @@ void testReplacementAcknowledgesOldSessionAndRejectsStaleCommands() {
 
   assert(renderer.hasSession());
   assert(renderer.activeGeneration() == 101);
-  assert(!renderer.playing());
+  assert(renderer.playing());  // replacement preserves the prior playing state
+  assert(std::fabs(renderer.positionSeconds() - 2.0) < 1.0e-6);
   assert(registry.reclaim(firstSlot, 100) == first.get());
   assert(registry.reclaim(secondSlot, 101) == nullptr);
 
@@ -179,6 +183,6 @@ int main() {
   testLinearPlaybackAndEofAcknowledgement();
   testRateTwoAndPause();
   testReplacementAcknowledgesOldSessionAndRejectsStaleCommands();
-  std::puts("stream_deck_renderer_test: playback, resampling and lifetime passed");
+  std::puts("stream_deck_renderer_test: playback, resampling, absolute-position replacement and lifetime passed");
   return 0;
 }
